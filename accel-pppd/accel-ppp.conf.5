@@ -135,6 +135,7 @@ Specifies maximum concurrent session attempts which server may processed (defaul
 .TP
 .BI "check-ip=" 0|1
 Specifies whether accel-ppp should check if IP already assigned to other client interface (default 0).
+Check is global (not VRF-aware); with check-ip=1 the same IPv4/IPv6 address will be rejected even if sessions are in different VRFs/netns. With check-ip=0 overlapping addresses can be assigned (useful for isolated VRFs, but take care with overlapping pools). This setting can be overridden by module-specific 'check-ip' options (e.g., in the [ppp] section).
 .TP
 .BI "nl-snd-buffer=" n
 Specifies netlink maximum send buffer size (SO_SNDBUF option) (default 32768).
@@ -183,6 +184,9 @@ Protocol field compression negotiation.
 .BI "ccp=" n
 Disable CCP negotiation if this parameter is zero.
 .TP
+.BI "ccp-max-configure=" n
+Specifies the maximum number of CCP Configure-Request packets sent without receiving a valid Configure-Ack, Configure-Nak or Configure-Reject before assuming the peer is unable to respond (default 10).
+.TP
 .BI "mppe=" require|prefer|deny
 Specifies mppe negotiation preference.
 .br
@@ -197,6 +201,21 @@ Specifies mppe negotiation preference.
 .br
 Default behavior - don't ask client for mppe, but allow it if client wants.
 Please note that RADIUS may override this option by MS-MPPE-Encryption-Policy attribute.
+.TP
+.BI "max-configure=" n
+Specifies the maximum number of LCP/IPCP Configure-Request packets sent without receiving a valid Configure-Ack, Configure-Nak or Configure-Reject before assuming the peer is unable to respond (default 10).
+.TP
+.BI "max-failure=" n
+Specifies the maximum number of LCP/IPCP Configure-Nak returned before starting to send Configure-Reject (default 10).
+.TP
+.BI "max-terminate=" n
+Specifies the maximum number of Terminate-Request packets sent without receiving a Terminate-Ack before assuming the peer has disconnected (default 2).
+.TP
+.BI "max-mtu=" n
+Specifies the absolute maximum MTU value that can be negotiated.
+.TP
+.BI "check-ip=" 0|1
+Specifies whether to check if the assigned IP address is already in use by another session (overrides [common] check-ip for PPP sessions).
 .TP
 .BI "ipv4=" deny|allow|prefer|require
 Specify IPv4 (IPCP) negotiation algorithm:
@@ -691,6 +710,24 @@ as a template, i.e pppoe%d => pppoe0.
 Specifies max sessions time in seconds, after this time session will be terminated.
 .br
 This timeout can be redefined with radius attribute Session-Timeout. 0 value means infinite timeout.
+.TP
+.BI "ip-pool=" pool_name
+Specifies the name of the IPv4 pool to use for allocating client addresses.
+.TP
+.BI "ipv6-pool=" pool_name
+Specifies the name of the IPv6 pool to use for allocating client addresses.
+.TP
+.BI "ipv6-pool-delegate=" pool_name
+Specifies the name of the IPv6 prefix delegation pool to use.
+.TP
+.BI "ifname-in-sid=" 0|1
+If set to 1, the interface name is included in the Session ID.
+.TP
+.BI "sid-uppercase=" 0|1
+If set to 1, the Session ID is generated in uppercase.
+.TP
+.BI "cookie-timeout=" n
+Specifies the timeout in seconds for the PPPoE cookie (PADO/PADR stage).
 .SH [l2tp]
 .br
 Configuration of L2TP module.
@@ -787,6 +824,21 @@ as a template, i.e l2tp%d => l2tp0.
 Specifies max sessions time in seconds, after this time session will be terminated.
 .br
 This timeout can be redefined with radius attribute Session-Timeout. 0 value means infinite timeout.
+.TP
+.BI "avp_permissive=" 0|1
+If set to 1, ignore the Mandatory (M) bit in unknown Attribute-Value Pairs (AVPs) instead of terminating the connection.
+.TP
+.BI "dir300_quirk=" 0|1
+If set to 1, enables a workaround for D-Link DIR-300 routers that send packets with Tunnel ID 0.
+.TP
+.BI "ip-pool=" pool_name
+Specifies the name of the IPv4 pool to use for allocating client addresses.
+.TP
+.BI "ipv6-pool=" pool_name
+Specifies the name of the IPv6 pool to use for allocating client addresses.
+.TP
+.BI "ipv6-pool-delegate=" pool_name
+Specifies the name of the IPv6 prefix delegation pool to use.
 .SH [sstp]
 .br
 Configuration of SSTP module.
@@ -822,6 +874,13 @@ Specifies incoming connection acceptance mode.
 .br
 .B proxy
 - enable PROXY protocol 1 & 2 support.
+.br
+This is useful when accel-ppp is running behind a load balancer (like HAProxy or Nginx) or a reverse proxy. It allows accel-ppp to receive the original client IP address and port instead of the proxy's IP. The extracted real client IP is then used for:
+.br
+- \fBconnlimit\fR module checks (limiting connections per source IP).
+- \fBclient-ip-range\fR verification.
+- \fBCalling-Station-Id\fR attribute in RADIUS and logs.
+.br
 .TP
 .BI "ssl-protocol=" ssl2|ssl3|tls1|tls1.1|tls1.2|tls1.3
 Specifies the enabled SSL/TLS protocols supported by OpenSSL library.
@@ -842,14 +901,19 @@ is greater of zero then server ciphers should be preferred over client ciphers.
 Default is 0.
 .TP
 .BI "ssl-pemfile=" pemfile
-Specifies a file with the certificate in the PEM format for sstp server.
-Certificate is also used to compute initial SHA1 and SHA256 certificate hash.
+Specifies a PEM file with the server certificate. Files that contain only the
+leaf certificate are still supported for backward compatibility. When the file
+includes the full chain, certificates must be sorted starting with the subject's
+certificate (actual server certificate), followed by intermediate CA
+certificates if applicable, and ending at the highest level (root) CA. The leaf
+certificate (first in the file) is used to compute the initial SHA1 and SHA256
+certificate hash.
 .TP
 .BI "ssl-keyfile=" keyfile
 Specifies a file with the secret key in the PEM format for sstp server.
 If not set, secret key will be loaded from the
 .BI pemfile
-certificate.
+parameter.
 .TP
 .BI "cert-hash-proto=" sha1,sha256
 Specifies hashing methods that can be used to compute the Compound MAC in the Crypto Binding attribute.
@@ -893,6 +957,21 @@ as a template, i.e sstp%d => sstp0.
 .BI "ppp-max-mtu=" n
 Set the maximum MTU value that can be negotiated for PPP over SSTP sessions.
 Default value is 1452, maximum is 4087.
+.TP
+.BI "ip-pool=" pool_name
+Specifies the name of the IPv4 pool to use for allocating client addresses.
+.TP
+.BI "ipv6-pool=" pool_name
+Specifies the name of the IPv6 pool to use for allocating client addresses.
+.TP
+.BI "ipv6-pool-delegate=" pool_name
+Specifies the name of the IPv6 prefix delegation pool to use.
+.TP
+.BI "sndbuf=" n
+Specifies the TCP send buffer size (SO_SNDBUF) for the SSTP socket.
+.TP
+.BI "rcvbuf=" n
+Specifies the TCP receive buffer size (SO_RCVBUF) for the SSTP socket.
 .TP
 .BI "session-timeout=" n
 Specifies max sessions time in seconds, after this time session will be terminated.
@@ -950,6 +1029,11 @@ Specifies IP address, port to bind and secret for Dynamic Authorization Extensio
 - device name or VRF to bind the connection. By default, the device name is undefined.
 .br
 .TP
+.BI "dae-allowed=" ip[,ip/cidr][,ip[/cidr]...]
+Specifies allowed source IPv4 addresses or CIDR ranges for DM/CoA requests.
+This setting is generally recommended to restrict DM/CoA sources, but it is not required.
+.br
+.TP
 .BI "dm_coa_secret=" secret (deprecated, use dae-server instead)
 Specifies secret to use in DM/CoA communication.
 .TP
@@ -1004,6 +1088,22 @@ Specifies should accel-ppp generate and send Acct-Session-Id on Access-Request p
 .TP
 .BI "nas-port-id-in-req=" 0|1
 Specifies should accel-ppp send NAS-Port-Id on Access-Request and Accounting-Request packets (default 1).
+.TP
+.BI "bind=" x.x.x.x
+Specifies the source IP address for outgoing RADIUS packets.
+.TP
+.BI "require-nas-identification=" 0|1
+If enabled, checks that the NAS-Identifier or NAS-IP-Address in DM/CoA requests matches the server's configuration.
+.TP
+.BI "blast-protection=" 0|1
+If this option is given and
+.B 1
+is specified then radius module will include Message-Authenticator attribute in Access-Request packets.
+.TP
+.BI "framed-route-strict=" 0|1
+If enabled, only accepts Framed-Route destinations that are valid IPv4 network prefixes
+for the specified mask (host bits must be zero). This enforces RFC-style network prefixes.
+Default is 0 (disabled).
 .SH [log]
 .br
 Configuration of log and log_file modules.
@@ -1146,12 +1246,18 @@ Specifies range of remote address of ppp interfaces if form:
 .TP
 .BI "x.x.x.x/mask[,name=pool_name][,next=next_pool_name] or x.x.x.x-y[,name=pool_name][,next=next_pool_name]"
 Also specifies range of remote address of ppp interfaces.
+.br
+You may also omit the "name=" key and use a shorthand pool name after the comma, e.g.
+.br
+.B 10.0.0.0/24,pool1
 .TP
 .BI "attr=" attribute
 Specifies which Radius attribute contains pool name.
 .TP
 .BI "vendor=" vendor
 If attribute is vendor-specific then specify vendor name in this option.
+.PP
+Note: overlapping ranges in different pools are not de-duplicated. If two pools cover the same address, that IP can be allocated from each pool independently. Use non-overlapping ranges (or a single pool with next= chaining) to avoid duplicate assignments.
 .SH [ipv6-dhcp]
 .TP
 .BI "aftr-gw=" name
@@ -1243,7 +1349,7 @@ Specifes upstream rate limiting method.
 Specifies downstream rate limiting method. \fIclsact\fR is a policer
 .TP
 .BI "leaf-qdisc=" "qdisc parameters"
-In case if htb is used as up-limiter or down-limiter specified leaf qdisc can be attached automatically.
+In case if tbf is used as down-limiter or htb is used as up-limiter or down-limiter specified leaf qdisc can be attached automatically.
 At present sfq and fq_codel qdiscs are implemented. Parameters are same as for tc:
 .br
 sfq [ limit NUMBER ] [ perturn SECS ] [ quantum BYTES ]

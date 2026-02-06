@@ -9,12 +9,24 @@
 #include <linux/mman.h>
 #include <arpa/inet.h>
 
+/*
+ * Suppress OpenSSL 3.0 deprecation warnings for HMAC API.
+ * See crypto.h for detailed explanation.
+ */
+#define OPENSSL_API_COMPAT 0x10100000L
+#include <openssl/hmac.h>
+#include <openssl/evp.h>
+
 #include "log.h"
 #include "mempool.h"
-
 #include "radius_p.h"
+#include "attr_defs.h"
 
 #include "memdebug.h"
+
+#define HMAC_MD5_LEN 16
+/* Radius header + attribute: type + length */
+#define PACKET_SIGNED_OFFSET (20 + 2)
 
 static mempool_t packet_pool;
 static mempool_t attr_pool;
@@ -46,6 +58,34 @@ void print_buf(uint8_t *buf,int size)
 		printf("%x ",buf[i]);
 	printf("\n");
 }
+
+
+int hmac_md5(const uint8_t *key,  size_t key_len,
+             const uint8_t *data, size_t data_len,
+             uint8_t out[HMAC_MD5_LEN])
+{
+    unsigned int len = 0;
+    HMAC_CTX *ctx = HMAC_CTX_new();
+    if (!ctx)
+        return -1;
+
+    if (HMAC_Init_ex(ctx, key, (int)key_len, EVP_md5(), NULL) != 1)
+        goto err;
+
+    if (HMAC_Update(ctx, data, data_len) != 1)
+        goto err;
+
+    if (HMAC_Final(ctx, out, &len) != 1 || len != HMAC_MD5_LEN)
+        goto err;
+
+    HMAC_CTX_free(ctx);
+    return 0;
+
+err:
+    HMAC_CTX_free(ctx);
+    return -1;
+}
+
 
 int rad_packet_build(struct rad_packet_t *pack, uint8_t *RA)
 {
@@ -139,7 +179,7 @@ int rad_packet_recv(int fd, struct rad_packet_t **p, struct sockaddr_in *addr)
 
 	while (1) {
 		if (addr)
-			n = recvfrom(fd, pack->buf, REQ_LENGTH_MAX, 0, addr, &addr_len);
+			n = recvfrom(fd, pack->buf, REQ_LENGTH_MAX, 0, (struct sockaddr *)addr, &addr_len);
 		else
 			n = read(fd, pack->buf, REQ_LENGTH_MAX);
 		if (n < 0) {
@@ -301,6 +341,9 @@ void rad_packet_free(struct rad_packet_t *pack)
 	if (pack->buf)
 		mempool_free(pack->buf);
 		//munmap(pack->buf, REQ_LENGTH_MAX);
+
+	if (pack->secret)
+	  _free(pack->secret);
 
 	while(!list_empty(&pack->attrs)) {
 		attr = list_entry(pack->attrs.next, typeof(*attr), entry);
@@ -811,9 +854,21 @@ int rad_packet_send(struct rad_packet_t *pack, int fd, struct sockaddr_in *addr)
 
 	clock_gettime(CLOCK_MONOTONIC, &pack->tv);
 
+	if (pack->secret && pack->message_authenticator) {
+		uint8_t hmac[HMAC_MD5_LEN];
+		uint8_t *ptr = pack->buf;
+		uint8_t *hmac_ptr = ptr + PACKET_SIGNED_OFFSET;
+		if (hmac_md5((const uint8_t *)pack->secret, strlen((const char *)pack->secret), pack->buf, pack->len, hmac) < 0) {
+			log_emerg("radius:packet: failed to calculate HMAC\n");
+			return -1;
+		}
+		memcpy(hmac_ptr, hmac, HMAC_MD5_LEN);
+	}
+
+
 	while (1) {
 		if (addr)
-			n = sendto(fd, pack->buf, pack->len, 0, addr, sizeof(*addr));
+			n = sendto(fd, pack->buf, pack->len, 0, (struct sockaddr *)addr, sizeof(*addr));
 		else
 			n = write(fd, pack->buf, pack->len);
 		if (n < 0) {

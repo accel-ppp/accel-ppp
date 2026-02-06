@@ -5,9 +5,10 @@
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <netinet/in.h>
-#include "linux_ppp.h"
 
-#include "crypto.h"
+#include <openssl/md5.h>
+
+#include "linux_ppp.h"
 
 #include "log.h"
 #include "backup.h"
@@ -41,7 +42,6 @@ static int req_set_RA(struct rad_req_t *req, const char *secret)
 
 static int req_set_stat(struct rad_req_t *req, struct ap_session *ses)
 {
-	struct rtnl_link_stats64 stats;
 	struct timespec ts;
 	int ret = 0;
 
@@ -50,15 +50,15 @@ static int req_set_stat(struct rad_req_t *req, struct ap_session *ses)
 	else
 		clock_gettime(CLOCK_MONOTONIC, &ts);
 
-	if (ap_session_read_stats(ses, &stats) == 0) {
-		rad_packet_change_int(req->pack, NULL, "Acct-Input-Octets", (int) (stats.rx_bytes & UINT32_MAX));
-		rad_packet_change_int(req->pack, NULL, "Acct-Output-Octets", (int) (stats.tx_bytes & UINT32_MAX));
-		rad_packet_change_int(req->pack, NULL, "Acct-Input-Packets", (int) (stats.rx_packets & UINT32_MAX));
-		rad_packet_change_int(req->pack, NULL, "Acct-Output-Packets", (int) (stats.tx_packets & UINT32_MAX));
-		rad_packet_change_int(req->pack, NULL, "Acct-Input-Gigawords", (int) (stats.rx_bytes >> (sizeof(uint32_t) * 8)));
-		rad_packet_change_int(req->pack, NULL, "Acct-Output-Gigawords", (int) (stats.tx_bytes >> (sizeof(uint32_t) * 8)));
-	} else
-		ret = -1;
+	if (!ses->terminating)
+		ret = ap_session_read_stats(ses, NULL);
+
+	rad_packet_change_int(req->pack, NULL, "Acct-Input-Octets", (int) (ses->acct_rx_bytes & UINT32_MAX));
+	rad_packet_change_int(req->pack, NULL, "Acct-Output-Octets", (int) (ses->acct_tx_bytes & UINT32_MAX));
+	rad_packet_change_int(req->pack, NULL, "Acct-Input-Packets", (int) (ses->acct_rx_packets & UINT32_MAX));
+	rad_packet_change_int(req->pack, NULL, "Acct-Output-Packets", (int) (ses->acct_tx_packets & UINT32_MAX));
+	rad_packet_change_int(req->pack, NULL, "Acct-Input-Gigawords", (int) (ses->acct_rx_bytes >> (sizeof(uint32_t) * 8)));
+	rad_packet_change_int(req->pack, NULL, "Acct-Output-Gigawords", (int) (ses->acct_tx_bytes >> (sizeof(uint32_t) * 8)));
 
 	rad_packet_change_int(req->pack, NULL, "Acct-Session-Time", ts.tv_sec - ses->start_time);
 
@@ -544,4 +544,3 @@ int rad_acct_stop(struct radius_pd_t *rpd)
 
 	return 0;
 }
-

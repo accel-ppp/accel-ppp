@@ -162,7 +162,7 @@ static void ev_ses_finished(struct ap_session *ses)
 		if (pd->dp_active) {
 			struct ipv6db_addr_t *p;
 			list_for_each_entry(p, &ses->ipv6_dp->prefix_list, entry)
-				ip6route_del(0, &p->addr, p->prefix_len, NULL, 0, 0);
+				ip6route_del(0, &p->addr, p->prefix_len, NULL, 0, 0, NULL);
 		}
 
 		ipdb_put_ipv6_prefix(ses, ses->ipv6_dp);
@@ -184,7 +184,7 @@ static void insert_dp_routes(struct ap_session *ses, struct dhcpv6_pd *pd, struc
 		addr = NULL;
 
 	list_for_each_entry(p, &ses->ipv6_dp->prefix_list, entry) {
-		if (ip6route_add(ses->ifindex, &p->addr, p->prefix_len, addr, 0, 0)) {
+		if (ip6route_add(ses->ifindex, &p->addr, p->prefix_len, addr, 0, 0, NULL)) {
 			err = errno;
 			inet_ntop(AF_INET6, &p->addr, str1, sizeof(str1));
 			if (addr)
@@ -752,6 +752,32 @@ static void dhcpv6_recv_rebind(struct dhcpv6_packet *req)
 	dhcpv6_send_reply2(req, pd, D6_REPLY);
 }
 
+static void dhcpv6_recv_confirm(struct dhcpv6_packet *req)
+{
+	struct dhcpv6_pd *pd = req->pd;
+
+	if (!req->clientid) {
+		log_ppp_error("dhcpv6: no Client-ID option\n");
+		return;
+	}
+
+	if (req->serverid) {
+		log_ppp_error("dhcpv6: unexcpected Server-ID option\n");
+		return;
+	}
+
+	if (!pd->clientid)
+		return;
+	else if (pd->clientid->hdr.len != req->clientid->hdr.len || memcmp(pd->clientid, req->clientid, sizeof(struct dhcpv6_opt_hdr) + ntohs(req->clientid->hdr.len))) {
+		log_ppp_error("dhcpv6: unmatched Client-ID option\n");
+		return;
+	}
+
+	req->serverid = conf_serverid;
+
+	dhcpv6_send_reply(req, pd, D6_REPLY);
+}
+
 static void dhcpv6_recv_release(struct dhcpv6_packet *pkt)
 {
 	// don't answer
@@ -782,6 +808,9 @@ static void dhcpv6_recv_packet(struct dhcpv6_packet *pkt)
 			break;
 		case D6_REBIND:
 			dhcpv6_recv_rebind(pkt);
+			break;
+		case D6_CONFIRM:
+			dhcpv6_recv_confirm(pkt);
 			break;
 		case D6_RELEASE:
 			dhcpv6_recv_release(pkt);

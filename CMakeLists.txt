@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 2.6)
+cmake_minimum_required(VERSION 3.10)
 
 if (CMAKE_BINARY_DIR STREQUAL CMAKE_HOME_DIRECTORY)
     message(FATAL_ERROR "Building in source directory is forbidden. Please make separated build directory.")
@@ -20,18 +20,33 @@ IF (NOT DEFINED LIB_SUFFIX)
 	ENDIF (ARCH STREQUAL x86_64)
 ENDIF (NOT DEFINED LIB_SUFFIX)
 
+# Set flag if we are building with MUSL
+IF (CMAKE_SYSTEM_NAME STREQUAL Linux AND CMAKE_C_COMPILER_ID STREQUAL GNU)
+    execute_process(
+        COMMAND sh -c "ldd --version 2>&1 || true"
+        OUTPUT_VARIABLE LDD_VERSION
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+    )
+	if (LDD_VERSION MATCHES "[Mm]usl")
+		set(MUSL ON)
+	else ()
+		set(MUSL OFF)
+	endif ()
+	message(STATUS "Building with MUSL: ${MUSL}")
+ENDIF (CMAKE_SYSTEM_NAME STREQUAL Linux AND CMAKE_C_COMPILER_ID STREQUAL GNU)
+
 #color console example  message(FATAL_ERROR "${Esc}[31m Red Text ${Esc}[m Restore Normal Text")
 string(ASCII 27 Esc)
 
-#Check libpcre
-find_library(PCRE_LIBRARY pcre
+#Check libpcre2
+find_library(PCRE2_LIBRARY pcre2-8
 	HINTS ${CMAKE_SOURCE_DIR}/lib/linux/gcc/${BIT}/lib
 	PATHS ${CMAKE_SOURCE_DIR}/lib/linux/gcc/${BIT}/lib
 )
 
-IF(NOT PCRE_LIBRARY)
-	message(FATAL_ERROR "${Esc}[31mRequired libpcre not found.\n Install libpcre3-dev and run cmake again${Esc}[m")
-ENDIF(NOT PCRE_LIBRARY)
+IF(NOT PCRE2_LIBRARY)
+	message(FATAL_ERROR "${Esc}[31mRequired libpcre not found.\n Install libpcre2-dev and run cmake again${Esc}[m")
+ENDIF(NOT PCRE2_LIBRARY)
 
 
 IF (EXISTS ${CMAKE_HOME_DIRECTORY}/.git AND NOT IGNORE_GIT)
@@ -40,9 +55,9 @@ IF (EXISTS ${CMAKE_HOME_DIRECTORY}/.git AND NOT IGNORE_GIT)
 		WORKING_DIRECTORY ${CMAKE_HOME_DIRECTORY}
 		OUTPUT_VARIABLE ACCEL_PPP_VERSION
 	)
-	STRING(STRIP ${ACCEL_PPP_VERSION} ACCEL_PPP_VERSION)
+	STRING(STRIP "${ACCEL_PPP_VERSION}" ACCEL_PPP_VERSION)
 ELSE (EXISTS ${CMAKE_HOME_DIRECTORY}/.git AND NOT IGNORE_GIT)
-	SET (ACCEL_PPP_VERSION 1.13.0)
+	SET (ACCEL_PPP_VERSION 1.14.0)
 ENDIF (EXISTS ${CMAKE_HOME_DIRECTORY}/.git AND NOT IGNORE_GIT)
 
 # we must include cpack.cmake after generating the ACCEL_PPP_VERSION variable
@@ -57,33 +72,16 @@ if (NOT BUILD_DRIVER_ONLY)
 		set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fstack-protector -fstack-protector-all")
 	endif (MEMDEBUG)
 
-	if (NOT DEFINED CRYPTO)
-		set(CRYPTO OPENSSL)
-	endif (NOT DEFINED CRYPTO)
-
-	if (CRYPTO STREQUAL OPENSSL)
-		find_library(CRYPTO_LIBRARY ssl
-			HINTS ${CMAKE_SOURCE_DIR}/lib/linux/gcc/${BIT}/lib
-			PATHS ${CMAKE_SOURCE_DIR}/lib/linux/gcc/${BIT}/lib
-		)
-		IF(NOT CRYPTO_LIBRARY)
-			message(FATAL_ERROR "${Esc}[31mRequired libcrypto-0.9.8 or probably later (openssl-0.9.8)  not found.\n Install libssl-dev and run cmake again${Esc}[m")
-		ENDIF(NOT CRYPTO_LIBRARY)
-		add_definitions(-DCRYPTO_OPENSSL)
-		set(crypto_lib crypto ssl)
-	elseif (CRYPTO STREQUAL TOMCRYPT)
-		add_definitions(-DCRYPTO_TOMCRYPT)
-		INCLUDE_DIRECTORIES(${CMAKE_CURRENT_SOURCE_DIR}/crypto)
-		set(crypto_lib tomcrypt internal-crypto)
-	elseif (CRYPTO STREQUAL INTERNAL)
-		INCLUDE_DIRECTORIES(${CMAKE_CURRENT_SOURCE_DIR}/crypto)
-		set(crypto_lib internal-crypto)
-	else (CRYPTO STREQUAL OPENSSL)
-		message(FATAL_ERROR "unknown CRYPTO type")
-	endif (CRYPTO STREQUAL OPENSSL)
+	find_library(CRYPTO_LIBRARY ssl
+		HINTS ${CMAKE_SOURCE_DIR}/lib/linux/gcc/${BIT}/lib
+		PATHS ${CMAKE_SOURCE_DIR}/lib/linux/gcc/${BIT}/lib
+	)
+	IF(NOT CRYPTO_LIBRARY)
+		message(FATAL_ERROR "${Esc}[31mRequired libcrypto-0.9.8 or probably later (openssl-0.9.8)  not found.\n Install libssl-dev and run cmake again${Esc}[m")
+	ENDIF(NOT CRYPTO_LIBRARY)
+	set(crypto_lib crypto ssl)
 
 	add_subdirectory(accel-pppd)
-	add_subdirectory(crypto)
 	add_subdirectory(accel-cmd)
 
 	install(DIRECTORY DESTINATION /var/log/accel-ppp)
