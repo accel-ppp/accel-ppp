@@ -6,6 +6,8 @@ endif ()
 
 project(accel-ppp C)
 
+include(CTest)
+
 SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -fno-strict-aliasing -D_GNU_SOURCE -fPIC -rdynamic -Wno-unused-result")
 ADD_DEFINITIONS(-DOPENSSL_API_COMPAT=0x10100000L)
 
@@ -58,7 +60,7 @@ IF (EXISTS ${CMAKE_HOME_DIRECTORY}/.git AND NOT IGNORE_GIT)
 	)
 	STRING(STRIP "${ACCEL_PPP_VERSION}" ACCEL_PPP_VERSION)
 ELSE (EXISTS ${CMAKE_HOME_DIRECTORY}/.git AND NOT IGNORE_GIT)
-	SET (ACCEL_PPP_VERSION 1.14.0)
+	SET (ACCEL_PPP_VERSION 1.15.0)
 ENDIF (EXISTS ${CMAKE_HOME_DIRECTORY}/.git AND NOT IGNORE_GIT)
 
 # we must include cpack.cmake after generating the ACCEL_PPP_VERSION variable
@@ -88,16 +90,25 @@ if (NOT BUILD_DRIVER_ONLY)
 	install(DIRECTORY DESTINATION /var/log/accel-ppp)
 endif (NOT BUILD_DRIVER_ONLY)
 
-if (BUILD_PPTP_DRIVER)
-	add_subdirectory(drivers/pptp)
-endif (BUILD_PPTP_DRIVER)
-
 if (BUILD_IPOE_DRIVER)
 	add_subdirectory(drivers/ipoe)
 endif (BUILD_IPOE_DRIVER)
+
+if (BUILD_PPPOSEQ_DRIVER)
+	add_subdirectory(drivers/ppposeq)
+endif (BUILD_PPPOSEQ_DRIVER)
 
 if (BUILD_VLAN_MON_DRIVER)
 	add_subdirectory(drivers/vlan_mon)
 endif ()
 
 CONFIGURE_FILE(${CMAKE_CURRENT_SOURCE_DIR}/config.h.in ${CMAKE_CURRENT_BINARY_DIR}/config.h)
+
+if (BUILD_TESTING)
+	add_test(
+		NAME kernel-module-install
+		COMMAND sh
+			${CMAKE_CURRENT_SOURCE_DIR}/tests/kernel-module-install/test.sh
+			${CMAKE_COMMAND}
+	)
+endif ()

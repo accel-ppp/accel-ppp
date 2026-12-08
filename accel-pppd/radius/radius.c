@@ -494,11 +494,23 @@ int rad_proc_attrs(struct rad_req_t *req)
 	struct ev_dns_t dns = {};
 	struct rad_attr_t *attr;
 	struct ipv6db_addr_t *a;
+	unsigned int dns6_count = 0;
+	unsigned int dns6_index = 0;
 	int res = 0;
 	struct radius_pd_t *rpd = req->rpd;
 
 	req->rpd->acct_interim_interval = conf_acct_interim_interval;
 	req->rpd->acct_interim_jitter = conf_acct_interim_jitter;
+
+	list_for_each_entry(attr, &req->reply->attrs, entry) {
+		if (!attr->vendor && attr->attr->id == DNS_Server_IPv6_Address)
+			dns6_count++;
+	}
+
+	if (dns6_count && ipv6_dns_reserve(&rpd->ipv6_dns, dns6_count)) {
+		log_emerg("radius: out of memory allocating IPv6 DNS servers\n");
+		return -1;
+	}
 
 	list_for_each_entry(attr, &req->reply->attrs, entry) {
 		if (attr->vendor) {
@@ -526,9 +538,16 @@ int rad_proc_attrs(struct rad_req_t *req)
 			} else if (attr->vendor->id == VENDOR_Accel_PPP) {
 				switch (attr->attr->id) {
 					case Accel_VRF_Name:
+						if (attr->len < 0 || attr->len >= IFNAMSIZ ||
+						    memchr(attr->val.string, 0, attr->len)) {
+							log_ppp_warn("radius: invalid Accel-VRF-Name, rejecting Access-Accept\n");
+							return -1;
+						}
 						if (rpd->ses->vrf_name)
 							_free(rpd->ses->vrf_name);
 						rpd->ses->vrf_name = _malloc(attr->len + 1);
+						if (!rpd->ses->vrf_name)
+							return -1;
 						memcpy(rpd->ses->vrf_name, attr->val.string, attr->len);
 						rpd->ses->vrf_name[attr->len] = 0;
 						break;
@@ -602,6 +621,9 @@ int rad_proc_attrs(struct rad_req_t *req)
 				a->addr = attr->val.ipv6prefix.prefix;
 				list_add_tail(&a->entry, &rpd->ipv6_dp.prefix_list);
 				break;
+			case DNS_Server_IPv6_Address:
+				rpd->ipv6_dns.addr[dns6_index++] = attr->val.ipv6addr;
+				break;
 			case NAS_Port:
 				rpd->ses->unit_idx = attr->val.integer;
 				break;
@@ -634,6 +656,13 @@ int rad_proc_attrs(struct rad_req_t *req)
 
 	if (!rpd->ses->ipv6_dp && !list_empty(&rpd->ipv6_dp.prefix_list))
 		rpd->ses->ipv6_dp = &rpd->ipv6_dp;
+
+	/* Like the IPv4 DNS servers, absent attributes leave whatever a
+	   previous reply assigned in place */
+	if (dns6_count)
+		rpd->ipv6_dns.count = dns6_count;
+	if (rpd->ipv6_dns.count)
+		rpd->ses->ipv6_dns = &rpd->ipv6_dns;
 
 	return res;
 }
@@ -980,6 +1009,12 @@ static void ses_finished(struct ap_session *ses)
 		list_del(&a->entry);
 		_free(a);
 	}
+
+	ses->ipv6_dns = NULL;
+	_free(rpd->ipv6_dns.addr);
+	rpd->ipv6_dns.addr = NULL;
+	rpd->ipv6_dns.count = 0;
+	rpd->ipv6_dns.capacity = 0;
 
 	fr6 = rpd->fr6;
 	while (fr6) {

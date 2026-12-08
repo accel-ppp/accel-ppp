@@ -1,9 +1,11 @@
 #include <stdlib.h>
+#include <stddef.h>
 #include <string.h>
 #include <arpa/inet.h>
 
 #include "log.h"
 #include "memdebug.h"
+#include "utils.h"
 
 #include "dhcpv6.h"
 
@@ -13,7 +15,8 @@ struct dict_option {
 	int code;
 	const char *name;
 	int recv;
-	int len;
+	int min_len;
+	int nested;
 	void (*print)(struct dhcpv6_option *, void (*)(const char *fmt, ...));
 };
 
@@ -34,32 +37,52 @@ static void print_ia_prefix(struct dhcpv6_option *opt, void (*print)(const char 
 static void print_aftr_gw(struct dhcpv6_option *opt, void (*print)(const char *fmt, ...));
 
 static struct dict_option known_options[] = {
-	{ D6_OPTION_CLIENTID, "Client-ID", 1, 0, print_clientid },
-	{ D6_OPTION_SERVERID, "Server-ID", 0, 0, print_clientid },
-	{ D6_OPTION_IA_NA, "IA-NA", 1, sizeof(struct dhcpv6_opt_ia_na), print_ia_na },
-	{ D6_OPTION_IA_TA, "IA-TA", 1, sizeof(struct dhcpv6_opt_ia_ta), print_ia_ta },
-	{ D6_OPTION_IAADDR, "IA-Addr", 1, sizeof(struct dhcpv6_opt_ia_addr), print_ia_addr },
-	{ D6_OPTION_ORO, "Option-Request", 1, 0, print_oro },
-	{ D6_OPTION_PREFERENCE, "Preference", 0, 0, print_uint8 },
-	{ D6_OPTION_ELAPSED_TIME, "Elapsed-Time", 1, 0, print_time },
-	{ D6_OPTION_RELAY_MSG, "Relay-Message", 1, 0 },
-	{ D6_OPTION_AUTH, "Auth", 1, 0 },
-	{ D6_OPTION_PREFERENCE, "Server-Unicast", 0, 0, print_ipv6addr },
-	{ D6_OPTION_STATUS_CODE, "Status", 0, 0, print_status },
-	{ D6_OPTION_RAPID_COMMIT, "Rapid-Commit", 1, 0 },
-	{ D6_OPTION_USER_CLASS, "User-Class", 1, 0 },
-	{ D6_OPTION_VENDOR_CLASS, "Vendor-Class", 1, 0, print_hex_array },
-	{ D6_OPTION_VENDOR_SPECIFIC, "Vendor-Specific", 1, 0, print_hex_array },
-	{ D6_OPTION_INTERFACE_ID, "Interface-ID", 1, 0, print_hex_array },
-	{ D6_OPTION_RECONF_MSG, "Reconfigure", 0, 0, print_reconf },
-	{ D6_OPTION_RECONF_ACCEPT, "Reconfigure-Accept", 1, 0 },
-	{ D6_OPTION_DNS_SERVERS, "DNS", 1, 0, print_ipv6addr_array },
-	{ D6_OPTION_DOMAIN_LIST, "DNSSL", 1, 0, print_dnssl },
-	{ D6_OPTION_IA_PD, "IA-PD", 1, sizeof(struct dhcpv6_opt_ia_na), print_ia_na },
-	{ D6_OPTION_IAPREFIX, "IA-Prefix", 1, sizeof(struct dhcpv6_opt_ia_prefix), print_ia_prefix },
-	{ D6_OPTION_AFTR_NAME, "AFTR-Name", 1, 0, print_aftr_gw },
+	{ D6_OPTION_CLIENTID, "Client-ID", 1, sizeof(uint16_t), 0, print_clientid },
+	{ D6_OPTION_SERVERID, "Server-ID", 0, sizeof(uint16_t), 0, print_clientid },
+	{ D6_OPTION_IA_NA, "IA-NA", 1, sizeof(struct dhcpv6_opt_ia_na) - sizeof(struct dhcpv6_opt_hdr), 1, print_ia_na },
+	{ D6_OPTION_IA_TA, "IA-TA", 1, sizeof(struct dhcpv6_opt_ia_ta) - sizeof(struct dhcpv6_opt_hdr), 1, print_ia_ta },
+	{ D6_OPTION_IAADDR, "IA-Addr", 1, sizeof(struct dhcpv6_opt_ia_addr) - sizeof(struct dhcpv6_opt_hdr), 1, print_ia_addr },
+	{ D6_OPTION_ORO, "Option-Request", 1, 0, 0, print_oro },
+	{ D6_OPTION_PREFERENCE, "Preference", 0, sizeof(uint8_t), 0, print_uint8 },
+	{ D6_OPTION_ELAPSED_TIME, "Elapsed-Time", 1, sizeof(uint16_t), 0, print_time },
+	{ D6_OPTION_RELAY_MSG, "Relay-Message", 1, sizeof(struct dhcpv6_msg_hdr), 0 },
+	{ D6_OPTION_AUTH, "Auth", 1, 0, 0 },
+	{ D6_OPTION_UNICAST, "Server-Unicast", 0, sizeof(struct in6_addr), 0, print_ipv6addr },
+	{ D6_OPTION_STATUS_CODE, "Status", 0, sizeof(uint16_t), 0, print_status },
+	{ D6_OPTION_RAPID_COMMIT, "Rapid-Commit", 1, 0, 0 },
+	{ D6_OPTION_USER_CLASS, "User-Class", 1, 0, 0 },
+	{ D6_OPTION_VENDOR_CLASS, "Vendor-Class", 1, 0, 0, print_hex_array },
+	{ D6_OPTION_VENDOR_SPECIFIC, "Vendor-Specific", 1, 0, 0, print_hex_array },
+	{ D6_OPTION_INTERFACE_ID, "Interface-ID", 1, 0, 0, print_hex_array },
+	{ D6_OPTION_RECONF_MSG, "Reconfigure", 0, sizeof(uint8_t), 0, print_reconf },
+	{ D6_OPTION_RECONF_ACCEPT, "Reconfigure-Accept", 1, 0, 0 },
+	{ D6_OPTION_DNS_SERVERS, "DNS", 1, 0, 0, print_ipv6addr_array },
+	{ D6_OPTION_DOMAIN_LIST, "DNSSL", 1, 0, 0, print_dnssl },
+	{ D6_OPTION_IA_PD, "IA-PD", 1, sizeof(struct dhcpv6_opt_ia_na) - sizeof(struct dhcpv6_opt_hdr), 1, print_ia_na },
+	{ D6_OPTION_IAPREFIX, "IA-Prefix", 1, sizeof(struct dhcpv6_opt_ia_prefix) - sizeof(struct dhcpv6_opt_hdr), 1, print_ia_prefix },
+	{ D6_OPTION_AFTR_NAME, "AFTR-Name", 1, 0, 0, print_aftr_gw },
 	{ 0 }
 };
+
+/* RFC 6334: one uncompressed, terminated DNS name. */
+static int validate_aftr_name(const uint8_t *data, unsigned int len)
+{
+	unsigned int offset = 0, label_len;
+
+	if (len <= 3 || len > 255)
+		return 0;
+
+	while (offset < len) {
+		label_len = data[offset++];
+		if (!label_len)
+			return offset > 1 && offset == len;
+		if (label_len > 63 || label_len > len - offset)
+			return 0;
+		offset += label_len;
+	}
+
+	return 0;
+}
 
 static void *parse_option(void *ptr, void *endptr, struct list_head *opt_list)
 {
@@ -70,6 +93,12 @@ static void *parse_option(void *ptr, void *endptr, struct list_head *opt_list)
 	if (ptr + sizeof(*opth) > endptr ||
 	    ptr + sizeof(*opth) + ntohs(opth->len) > endptr) {
 		log_warn("dhcpv6: invalid packet received\n");
+		return NULL;
+	}
+
+	if (opth->code == htons(D6_OPTION_AFTR_NAME) &&
+	    !validate_aftr_name(opth->data, ntohs(opth->len))) {
+		log_warn("dhcpv6: invalid AFTR-Name option\n");
 		return NULL;
 	}
 
@@ -89,9 +118,14 @@ static void *parse_option(void *ptr, void *endptr, struct list_head *opt_list)
 			break;
 	}
 
-	if (dopt->len) {
+	if (ntohs(opth->len) < dopt->min_len) {
+		log_warn("dhcpv6: invalid packet received\n");
+		return NULL;
+	}
+
+	if (dopt->nested) {
 		endptr = ptr + sizeof(*opth) + ntohs(opth->len);
-		ptr += dopt->len;
+		ptr += sizeof(*opth) + dopt->min_len;
 		while (ptr < endptr) {
 			ptr = parse_option(ptr, endptr, &opt->opt_list);
 			if (!ptr)
@@ -109,7 +143,9 @@ struct dhcpv6_packet *dhcpv6_packet_parse(const void *buf, size_t size)
 	struct dhcpv6_opt_hdr *opth;
 	struct dhcpv6_relay *rel;
 	struct dhcpv6_relay_hdr *rhdr;
-	void *ptr, *endptr;
+	struct dhcpv6_msg_hdr *inner_hdr;
+	int aftr_name_seen = 0, relay_depth = 0;
+	void *ptr, *endptr, *relay_end, *inner_end;
 
 	if (size < sizeof(struct dhcpv6_msg_hdr)) {
 		if (conf_verbose)
@@ -133,6 +169,10 @@ struct dhcpv6_packet *dhcpv6_packet_parse(const void *buf, size_t size)
 	endptr = ((void *)pkt->hdr) + size;
 
 	while (pkt->hdr->type == D6_RELAY_FORW) {
+		if (relay_depth++ >= DHCPV6_HOP_COUNT_LIMIT) {
+			log_warn("dhcpv6: relay nesting limit exceeded\n");
+			goto error;
+		}
 		rhdr = (struct dhcpv6_relay_hdr *)pkt->hdr;
 		if (((void *)rhdr) + sizeof(*rhdr) > endptr) {
 			log_warn("dhcpv6: invalid packet received\n");
@@ -151,22 +191,37 @@ struct dhcpv6_packet *dhcpv6_packet_parse(const void *buf, size_t size)
 
 		list_add_tail(&rel->entry, &pkt->relay_list);
 
+		inner_hdr = NULL;
+		inner_end = NULL;
+		relay_end = endptr;
 		ptr = rhdr->data;
-		while (ptr < endptr) {
+		while (ptr < relay_end) {
 			opth = ptr;
-			if (ptr + sizeof(*opth) > endptr ||
-			    ptr + sizeof(*opth) + ntohs(opth->len) > endptr) {
+			if (ptr + sizeof(*opth) > relay_end ||
+			    ptr + sizeof(*opth) + ntohs(opth->len) > relay_end) {
 				log_warn("dhcpv6: invalid packet received\n");
 				goto error;
 			}
 
 			if (opth->code == htons(D6_OPTION_RELAY_MSG)) {
-				pkt->hdr = (struct dhcpv6_msg_hdr *)opth->data;
-				endptr = opth->data + sizeof(*opth) + ntohs(opth->len);
+				if (inner_hdr || ntohs(opth->len) < sizeof(*inner_hdr)) {
+					log_warn("dhcpv6: invalid packet received\n");
+					goto error;
+				}
+				inner_hdr = (struct dhcpv6_msg_hdr *)opth->data;
+				inner_end = opth->data + ntohs(opth->len);
 			}
 
 			ptr += sizeof(*opth) + ntohs(opth->len);
 		}
+
+		if (!inner_hdr) {
+			log_warn("dhcpv6: invalid packet received\n");
+			goto error;
+		}
+
+		pkt->hdr = inner_hdr;
+		endptr = inner_end;
 	}
 
 	ptr = pkt->hdr->data;
@@ -182,8 +237,18 @@ struct dhcpv6_packet *dhcpv6_packet_parse(const void *buf, size_t size)
 			pkt->clientid = ptr;
 		else if (opth->code == htons(D6_OPTION_SERVERID))
 			pkt->serverid = ptr;
-		else if (opth->code == htons(D6_OPTION_RAPID_COMMIT))
+		else if (opth->code == htons(D6_OPTION_AFTR_NAME)) {
+			if (aftr_name_seen++) {
+				log_warn("dhcpv6: duplicate AFTR-Name option\n");
+				goto error;
+			}
+		} else if (opth->code == htons(D6_OPTION_RAPID_COMMIT)) {
+			if (pkt->rapid_commit || opth->len) {
+				log_warn("dhcpv6: invalid or duplicate Rapid-Commit option\n");
+				goto error;
+			}
 			pkt->rapid_commit = 1;
+		}
 
 		ptr = parse_option(ptr, endptr, &pkt->opt_list);
 		if (!ptr)
@@ -197,11 +262,31 @@ error:
 	return NULL;
 }
 
+static size_t dhcpv6_packet_tailroom(const struct dhcpv6_packet *pkt)
+{
+	/* The message, preceded by the relay headers when there are any, lives
+	   in the BUF_SIZE bytes allocated right behind the packet. Note that
+	   pkt->hdr is not the start of that buffer once relays are involved */
+	ptrdiff_t room = (uint8_t *)(pkt + 1) + BUF_SIZE - (uint8_t *)pkt->endptr;
+
+	return room > 0 ? (size_t)room : 0;
+}
+
+size_t dhcpv6_option_space(const struct dhcpv6_packet *pkt)
+{
+	size_t room = dhcpv6_packet_tailroom(pkt);
+
+	if (room <= sizeof(struct dhcpv6_opt_hdr))
+		return 0;
+
+	return room - sizeof(struct dhcpv6_opt_hdr);
+}
+
 struct dhcpv6_option *dhcpv6_option_alloc(struct dhcpv6_packet *pkt, int code, int len)
 {
 	struct dhcpv6_option *opt;
 
-	if ((void *)pkt->hdr->data + BUF_SIZE - pkt->endptr < sizeof(struct dhcpv6_opt_hdr) + len)
+	if (len < 0 || dhcpv6_packet_tailroom(pkt) < sizeof(struct dhcpv6_opt_hdr) + (size_t)len)
 		return NULL;
 
 	opt = _malloc(sizeof(*opt));
@@ -228,7 +313,7 @@ struct dhcpv6_option *dhcpv6_nested_option_alloc(struct dhcpv6_packet *pkt, stru
 {
 	struct dhcpv6_option *opt;
 
-	if ((void *)pkt->hdr->data + BUF_SIZE - pkt->endptr < sizeof(struct dhcpv6_opt_hdr) + len)
+	if (len < 0 || dhcpv6_packet_tailroom(pkt) < sizeof(struct dhcpv6_opt_hdr) + (size_t)len)
 		return NULL;
 
 	opt = _malloc(sizeof(*opt));
@@ -274,7 +359,7 @@ void dhcpv6_fill_relay_info(struct dhcpv6_packet *pkt)
 		memcpy(&rhdr->peer_addr, &rel->peer_addr, sizeof(rhdr->peer_addr));
 		opt = (struct dhcpv6_opt_hdr *)rhdr->data;
 		opt->code = htons(D6_OPTION_RELAY_MSG);
-		opt->len = (uint8_t *)pkt->endptr - rhdr->data;
+		opt->len = htons((uint8_t *)pkt->endptr - opt->data);
 	}
 
 	rel = list_entry(pkt->relay_list.next, typeof(*rel), entry);
@@ -302,6 +387,9 @@ struct dhcpv6_packet *dhcpv6_packet_alloc_reply(struct dhcpv6_packet *req, int t
 
 	while (!list_empty(&req->relay_list)) {
 		rel = list_entry(req->relay_list.next, typeof(*rel), entry);
+		if ((char *)(pkt + 1) + BUF_SIZE - (char *)pkt->hdr <
+		    sizeof(struct dhcpv6_relay_hdr) + sizeof(struct dhcpv6_opt_hdr) + sizeof(*pkt->hdr))
+			goto error;
 		rel->hdr = (void *)pkt->hdr;
 		pkt->hdr = (void *)rel->hdr + sizeof(struct dhcpv6_relay_hdr) + sizeof(struct dhcpv6_opt_hdr);
 		list_move_tail(&rel->entry, &pkt->relay_list);
@@ -455,26 +543,28 @@ static void print_ia_addr(struct dhcpv6_option *opt, void (*print)(const char *f
 
 static void print_oro(struct dhcpv6_option *opt, void (*print)(const char *fmt, ...))
 {
-	uint16_t *ptr = (uint16_t *)opt->hdr->data;
-	uint16_t *end_ptr = ptr + ntohs(opt->hdr->len)/2;
+	uint8_t *ptr = opt->hdr->data;
+	uint8_t *end_ptr = ptr + ntohs(opt->hdr->len) / 2 * sizeof(uint16_t);
 	struct dict_option *dopt;
+	uint16_t code;
 	int f = 0;
 
-	for (; ptr < end_ptr; ptr++) {
+	for (; ptr < end_ptr; ptr += sizeof(uint16_t)) {
 		if (f)
 			print(",");
 		else
 			print(" ");
 
+		code = u_read_be16(ptr);
 		for (dopt = known_options; dopt->code; dopt++) {
-			if (ntohs(*ptr) == dopt->code)
+			if (code == dopt->code)
 				break;
 		}
 
 		if (dopt->code)
 			print("%s", dopt->name);
 		else
-			print("%i", ntohs(*ptr));
+			print("%i", code);
 
 		f = 1;
 	}
@@ -491,12 +581,18 @@ static void print_hex_array(struct dhcpv6_option *opt, void (*print)(const char 
 
 static void print_uint8(struct dhcpv6_option *opt, void (*print)(const char *fmt, ...))
 {
+	if (ntohs(opt->hdr->len) < sizeof(uint8_t))
+		return;
+
 	print(" %i", *(uint8_t *)opt->hdr->data);
 }
 
 static void print_time(struct dhcpv6_option *opt, void (*print)(const char *fmt, ...))
 {
-	print(" %u", *(uint32_t *)opt->hdr->data);
+	if (ntohs(opt->hdr->len) < sizeof(uint16_t))
+		return;
+
+	print(" %u", u_read_be16(opt->hdr->data));
 }
 
 static void print_ipv6addr(struct dhcpv6_option *opt, void (*print)(const char *fmt, ...))
@@ -513,9 +609,9 @@ static void print_ipv6addr_array(struct dhcpv6_option *opt, void (*print)(const 
 	char str[INET6_ADDRSTRLEN];
 	int i;
 	int f = 0;
-	struct in6_addr *addr = (struct in6_addr *)opt->hdr->data;
+	uint8_t *addr = opt->hdr->data;
 
-	for (i = ntohs(opt->hdr->len) / sizeof(*addr); i; i--, addr++) {
+	for (i = ntohs(opt->hdr->len) / sizeof(struct in6_addr); i; i--, addr += sizeof(struct in6_addr)) {
 		inet_ntop(AF_INET6, addr, str, sizeof(str));
 		print("%c%s", f ? ',' : ' ', str);
 		f = 1;
@@ -531,14 +627,20 @@ static void print_status(struct dhcpv6_option *opt, void (*print)(const char *fm
 		"NoAddrsAvail",
 		"NoBindings",
 		"NotOnLink",
-		"UseMulticast"
+		"UseMulticast",
 		"NoPrefixAvail"
 	};
+	unsigned int code;
 
-	if (ntohs(o->code) < 0 || ntohs(o->code) > sizeof(status_name))
-		print(" %u", ntohs(o->code));
+	if ((unsigned int)ntohs(opt->hdr->len) < sizeof(o->code))
+		return;
+
+	code = ntohs(o->code);
+
+	if (code >= sizeof(status_name) / sizeof(status_name[0]))
+		print(" %u", code);
 	else
-		print(" %s", status_name[ntohs(o->code)]);
+		print(" %s", status_name[code]);
 }
 
 static void print_reconf(struct dhcpv6_option *opt, void (*print)(const char *fmt, ...))

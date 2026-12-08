@@ -28,6 +28,7 @@ Features
 * TBF/HTB shaping and clsact policing
 * Telnet and TCP command-line interfaces
 * Optional SNMP support as a master agent or AgentX subagent
+* Optional HTTP metrics in Prometheus or JSON format
 
 EAP authentication and PPP compression are not supported.
 
@@ -43,13 +44,15 @@ Building the daemon requires:
 * OpenSSL development files
 * PCRE2 development files
 
-Kernel headers are also required when building the optional PPTP, IPoE, or VLAN
+Kernel headers are also required when building the optional PPPoSEQ, IPoE, or VLAN
 monitoring kernel modules. Optional features require their corresponding
 development libraries:
 
 * Net-SNMP for NETSNMP=TRUE
-* PostgreSQL client libraries for LOG_PGSQL=TRUE
-* Lua for LUA=TRUE or a specific Lua version such as LUA=5.3
+* PostgreSQL client libraries for LOG_PGSQL_DEPRECATED=TRUE
+* Lua 5.1 development files for LUA=TRUE. A numeric value such as LUA=5.3
+  requests at least that Lua version through CMake's FindLua module; it does
+  not enforce an exact version.
 
 
 Building and installing
@@ -57,23 +60,40 @@ Building and installing
 
 Use an out-of-tree build directory:
 
+The commands below require CMake 3.15 or newer: -S/-B were added in 3.13,
+and --install was added in 3.15. The project itself still supports CMake 3.10.
+
     cmake -S . -B build \
       -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_INSTALL_PREFIX=/usr/local
     cmake --build build
     sudo cmake --install build
 
+For CMake 3.10 through 3.14, use the build-directory form and the generated
+install target instead:
+
+    mkdir -p build
+    cd build
+    cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local ..
+    cmake --build .
+    sudo cmake --build . --target install
+
+Run the remaining examples from the repository root.
+
 Useful build options:
 
-* BUILD_PPTP_DRIVER=TRUE builds the PPTP kernel module.
 * BUILD_IPOE_DRIVER=TRUE builds the IPoE kernel module.
 * BUILD_VLAN_MON_DRIVER=TRUE builds the VLAN monitoring kernel module.
+* BUILD_PPPOSEQ_DRIVER=TRUE builds the PPPoSEQ kernel module.
 * BUILD_DRIVER_ONLY=TRUE builds only the selected kernel modules.
 * KDIR=/path/to/kernel/build sets the kernel build directory.
 * RADIUS=FALSE omits RADIUS support.
 * SHAPER=FALSE omits the traffic-shaping module.
 * NETSNMP=TRUE builds SNMP support.
-* LOG_PGSQL=TRUE builds PostgreSQL logging support.
+* LOG_PGSQL_DEPRECATED=TRUE builds PostgreSQL logging support. The module is
+  deprecated and scheduled for removal, the old LOG_PGSQL flag now fails the
+  build. If you depend on it, please say so at
+  https://github.com/accel-ppp/accel-ppp/issues.
 
 For example, to build the IPoE and VLAN monitoring modules for the running
 kernel:
@@ -83,6 +103,12 @@ kernel:
       -DBUILD_VLAN_MON_DRIVER=TRUE \
       -DKDIR="/usr/src/linux-headers-$(uname -r)"
     cmake --build build
+
+For SSTP's optional PPPoSEQ transport, also set BUILD_PPPOSEQ_DRIVER=TRUE
+and install the ppposeq kernel module. SSTP tries to load it at startup;
+ppp-mode=auto uses it if available and otherwise selects async PPP.
+Changing [sstp] ppp-mode or switching from async to PPPoSEQ requires a daemon
+restart. See "man 5 accel-ppp.conf" for the transport options.
 
 
 Configuration
@@ -237,8 +263,8 @@ digest is stored as hexadecimal.
 Kernel module warning
 =====================
 
-The out-of-tree PPTP module conflicts with the kernel's ip_gre module. Do not
-build ip_gre into the kernel or load it at runtime when using that PPTP module.
+PPTP requires the kernel's PPTP PPPoX support (CONFIG_PPTP, available since
+Linux 2.6.37); ACCEL-PPP no longer ships an out-of-tree replacement.
 Do not mix ACCEL-PPP PPTP connections with poptop's pptpd; stop existing pptpd
 sessions before starting ACCEL-PPP.
 
@@ -250,5 +276,14 @@ More information
 * Source and issue tracker: https://github.com/accel-ppp/accel-ppp
 * Additional RADIUS notes: docs/
 * Email: contact@accel-ppp.org
-* ICQ: 337258064
 * Jabber: dima@accel-ppp.org
+
+
+Community resources
+===================
+
+These Telegram groups are unofficial community resources:
+
+* [English](https://t.me/accel_ppp_en)
+* [Brazilian Portuguese](https://t.me/accel_ppp_br)
+* [Russian](https://t.me/accel_ppp)
