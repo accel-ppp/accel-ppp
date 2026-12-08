@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <netinet/in.h>
@@ -14,33 +15,40 @@ static void show_interfaces(void *cli)
 {
 	struct pppoe_serv_t *serv;
 
-	cli_send(cli, "interface:   connections:    state:\r\n");
-	cli_send(cli, "-----------------------------------\r\n");
+	char delay[16];
+
+	cli_send(cli, "interface:   connections:    state:    pado-delay:\r\n");
+	cli_send(cli, "--------------------------------------------------\r\n");
 
 	pthread_rwlock_rdlock(&serv_lock);
 	list_for_each_entry(serv, &serv_list, entry) {
-		cli_sendv(cli, "%9s    %11u    %6s\r\n", serv->ifname, serv->conn_cnt, serv->stopping ? "stop" : "active");
+		if (__atomic_load_n(&serv->pado_delay_set, __ATOMIC_RELAXED))
+			snprintf(delay, sizeof(delay), "%d", __atomic_load_n(&serv->pado_delay, __ATOMIC_RELAXED));
+		else
+			snprintf(delay, sizeof(delay), "global");
+		cli_sendv(cli, "%9s    %11u    %6s    %11s\r\n", serv->ifname, serv->conn_cnt, serv->stopping ? "stop" : "active", delay);
 	}
 	pthread_rwlock_unlock(&serv_lock);
 }
 
 static void intf_help(char * const *fields, int fields_cnt, void *client)
 {
-	uint8_t show = 7;
+	uint8_t show = 15;
 
 	if (fields_cnt >= 3) {
 		show &= (strcmp(fields[2], "add")) ? ~1 : ~0;
 		show &= (strcmp(fields[2], "del")) ? ~2 : ~0;
 		show &= (strcmp(fields[2], "show")) ? ~4 : ~0;
+		show &= (strcmp(fields[2], "pado-delay")) ? ~8 : ~0;
 		if (show == 0) {
 			cli_sendv(client, "Invalid action \"%s\"\r\n",
 				  fields[2]);
-			show = 7;
+			show = 15;
 		}
 	}
 	if (show & 1)
 		cli_send(client,
-			 "pppoe interface add <name>"
+			 "pppoe interface add <name>[,padi-limit=n][,pado-delay=ms]"
 			 " - start pppoe server on specified interface\r\n");
 	if (show & 2)
 		cli_send(client,
@@ -52,6 +60,11 @@ static void intf_help(char * const *fields, int fields_cnt, void *client)
 			 "pppoe interface show"
 			 " - show interfaces on which pppoe server"
 			 " started\r\n");
+	if (show & 8)
+		cli_send(client,
+			 "pppoe interface pado-delay <name> <ms|-1|global>"
+			 " - set PADO delay for interface (global = use"
+			 " [pppoe] pado-delay)\r\n");
 }
 
 static int intf_exec(const char *cmd, char * const *fields, int fields_cnt, void *client)
@@ -66,6 +79,18 @@ static int intf_exec(const char *cmd, char * const *fields, int fields_cnt, void
 			goto help;
 
 		return CLI_CMD_OK;
+	}
+
+	if (fields_cnt == 5 && !strcmp(fields[2], "pado-delay")) {
+		switch (pppoe_server_set_pado_delay(fields[3], fields[4])) {
+		case 0:
+			return CLI_CMD_OK;
+		case -2:
+			cli_sendv(client, "interface %s not found\r\n", fields[3]);
+			return CLI_CMD_OK;
+		default:
+			return CLI_CMD_INVAL;
+		}
 	}
 
 	if (fields_cnt != 4)

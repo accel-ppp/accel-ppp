@@ -1,5 +1,6 @@
 #include <unistd.h>
 #include <stdlib.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <errno.h>
@@ -1010,6 +1011,14 @@ connlimit_check:
 	return 0;
 }
 
+int pppoe_serv_pado_delay(struct pppoe_serv_t *serv)
+{
+	if (__atomic_load_n(&serv->pado_delay_set, __ATOMIC_RELAXED))
+		return __atomic_load_n(&serv->pado_delay, __ATOMIC_RELAXED);
+
+	return pado_delay;
+}
+
 static void pppoe_recv_PADI(struct pppoe_serv_t *serv, uint8_t *pack, int size)
 {
 	struct ethhdr *ethhdr = (struct ethhdr *)pack;
@@ -1022,10 +1031,11 @@ static void pppoe_recv_PADI(struct pppoe_serv_t *serv, uint8_t *pack, int size)
 	struct delayed_pado_t *pado;
 	struct timespec ts;
 	uint16_t ppp_max_payload = 0;
+	int delay = pppoe_serv_pado_delay(serv);
 
 	__atomic_add_fetch(&pppoe_stat.PADI_recv, 1, __ATOMIC_RELAXED);
 
-	if (ap_shutdown || pado_delay == -1)
+	if (ap_shutdown || delay == -1)
 		return;
 
 	if (conf_max_starting && ap_session_stat_starting() >= conf_max_starting)
@@ -1103,7 +1113,7 @@ tags_done:
 	if (ppp_max_payload > serv->mtu - 8)
 		ppp_max_payload = serv->mtu - 8;
 
-	if (pado_delay) {
+	if (delay) {
 		list_for_each_entry(pado, &serv->pado_list, entry) {
 			if (memcmp(pado->addr, ethhdr->h_source, ETH_ALEN))
 				continue;
@@ -1134,8 +1144,8 @@ tags_done:
 		pado->ppp_max_payload = ppp_max_payload;
 
 		pado->timer.expire = pado_timer;
-		pado->timer.expire_tv.tv_sec = pado_delay / 1000;
-		pado->timer.expire_tv.tv_usec = (pado_delay % 1000) * 1000;
+		pado->timer.expire_tv.tv_sec = delay / 1000;
+		pado->timer.expire_tv.tv_usec = (delay % 1000) * 1000;
 
 		triton_timer_add(&serv->ctx, &pado->timer, 0);
 
@@ -1383,7 +1393,20 @@ static void pppoe_serv_timeout(struct triton_timer_t *t)
 	pppoe_server_free(serv);
 }
 
-static int parse_server(const char *opt, int *padi_limit, struct ap_net **net)
+static int parse_pado_delay(const char *str, int *delay, char **endptr)
+{
+	long v = strtol(str, endptr, 10);
+
+	if (*endptr == str || (**endptr != 0 && **endptr != ','))
+		return -1;
+	if (v < -1 || v > 60000)
+		return -1;
+
+	*delay = v;
+	return 0;
+}
+
+static int parse_server(const char *opt, int *padi_limit, int *pado_delay, struct ap_net **net)
 {
 	char *ptr, *endptr;
 	char name[64];
@@ -1398,6 +1421,10 @@ static int parse_server(const char *opt, int *padi_limit, struct ap_net **net)
 			if (*endptr != 0 && *endptr != ',')
 				goto out_err;
 			opt = endptr;
+		} else if (!strncmp(opt, "pado-delay=", sizeof("pado-delay=") - 1)) {
+			if (parse_pado_delay(ptr + 1, pado_delay, &endptr))
+				goto out_err;
+			opt = endptr;
 		} else if (!strncmp(opt, "net=", sizeof("net=") - 1)) {
 			ptr++;
 			for (endptr = ptr + 1; *endptr && *endptr != ','; endptr++);
@@ -1408,6 +1435,7 @@ static int parse_server(const char *opt, int *padi_limit, struct ap_net **net)
 			*net = ap_net_find(name);
 			if (!*net)
 				goto out_err;
+			opt = endptr;
 		} else
 			goto out_err;
 	}
@@ -1499,9 +1527,10 @@ static void __pppoe_server_start(const char *ifname, const char *opt, void *cli,
 	struct pppoe_serv_t *serv;
 	struct ifreq ifr;
 	int padi_limit = conf_padi_limit;
+	int serv_pado_delay = INT_MIN;
 	net = def_net;
 
-	if (parse_server(opt, &padi_limit, &net)) {
+	if (parse_server(opt, &padi_limit, &serv_pado_delay, &net)) {
 		if (cli)
 			cli_sendv(cli, "failed to parse '%s'\r\n", opt);
 		else
@@ -1603,6 +1632,10 @@ static void __pppoe_server_start(const char *ifname, const char *opt, void *cli,
 	INIT_LIST_HEAD(&serv->pado_list);
 	INIT_LIST_HEAD(&serv->padi_list);
 	serv->padi_limit = padi_limit;
+	if (serv_pado_delay != INT_MIN) {
+		serv->pado_delay = serv_pado_delay;
+		serv->pado_delay_set = 1;
+	}
 
 	triton_context_register(&serv->ctx, serv);
 
@@ -1681,6 +1714,31 @@ void pppoe_server_free(struct pppoe_serv_t *serv)
 	triton_context_unregister(&serv->ctx);
 	_free(serv->ifname);
 	_free(serv);
+}
+
+int pppoe_server_set_pado_delay(const char *ifname, const char *val)
+{
+	struct pppoe_serv_t *serv;
+	int delay = 0, set = 1, found = 0;
+	char *endptr;
+
+	if (!strcmp(val, "default") || !strcmp(val, "global"))
+		set = 0;
+	else if (parse_pado_delay(val, &delay, &endptr) || *endptr)
+		return -1;
+
+	pthread_rwlock_rdlock(&serv_lock);
+	list_for_each_entry(serv, &serv_list, entry) {
+		if (strcmp(serv->ifname, ifname))
+			continue;
+		__atomic_store_n(&serv->pado_delay, delay, __ATOMIC_RELAXED);
+		__atomic_store_n(&serv->pado_delay_set, set, __ATOMIC_RELAXED);
+		found = 1;
+		break;
+	}
+	pthread_rwlock_unlock(&serv_lock);
+
+	return found ? 0 : -2;
 }
 
 void pppoe_server_stop(const char *ifname)

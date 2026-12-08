@@ -99,6 +99,10 @@ struct pppoe_serv_t
 	int padi_limit;
 	time_t last_padi_limit_warn;
 
+	int pado_delay; /* per-interface PADO delay (ms), -1 = don't answer PADI */
+
+	int pado_delay_set; /* 0 = use global [pppoe] pado-delay */
+
 	unsigned int stopping:1;
 	unsigned int vlan_mon:1;
 };
@@ -143,6 +147,8 @@ void pppoe_disc_stop(struct pppoe_serv_t *serv);
 extern int pado_delay;
 void dpado_check_next(int conn_cnt);
 void dpado_check_prev(int conn_cnt);
+int pppoe_serv_pado_delay(struct pppoe_serv_t *serv);
+int pppoe_server_set_pado_delay(const char *ifname, const char *val);
 int dpado_parse(const char *str);
 
 struct rad_packet_t;

@@ -751,7 +751,7 @@ Specifies the name of the delegated IPv6 prefix pool used by PPTP sessions.
 .br
 Configuration of PPPoE module.
 .TP
-.BI "interface=" [re:]ifname[,padi-limit=n]
+.BI "interface=" [re:]ifname[,padi-limit=n][,pado-delay=n]
 Specifies interface name to listen/send discovery packets. You may specify multiple
 .B interface
 options. If
@@ -761,6 +761,12 @@ is prefixed with
 then ifname is considered as regular expression. Optional
 .B padi-limit
 parameter specifies limit of PADI packets to reply on this interface in 1 second period.
+The
+.B pado-delay
+parameter overrides the global
+.B pado-delay
+for this interface with a fixed delay in milliseconds (-1 means do not answer PADI on this interface).
+The delay can be changed at runtime with "pppoe interface pado-delay <ifname> <ms|-1|global>".
 .TP
 .BI "vlan-mon=" [re:]name[,filter]
 Starts vlan monitor on specified interface (requires vlan_mon kernel module).
