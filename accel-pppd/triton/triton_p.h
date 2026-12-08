@@ -83,14 +83,6 @@ struct _triton_event_t
 	struct list_head handlers;
 };
 
-struct _triton_ctx_call_t
-{
-	struct list_head entry;
-
-	void *arg;
-	void (*func)(void *);
-};
-
 struct _triton_init_t
 {
 	struct list_head entry;

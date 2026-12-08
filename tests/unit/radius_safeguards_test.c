@@ -17,7 +17,6 @@ void log_switch(struct triton_context_t *ctx, void *arg) {}
 struct triton_context_t *triton_context_self(void) { return NULL; }
 void rad_server_reply(struct rad_server_t *s) { healthy++; }
 void rad_server_req_exit(struct rad_req_t *r) { r->active = 0; }
-int rad_server_req_cancel(struct rad_req_t *r, int full) { return 0; }
 void *mempool_alloc(mempool_t *p) { return calloc(1, (size_t)p); }
 void mempool_free(void *p) { free(p); }
 struct rad_dict_attr_t *rad_dict_find_attr_id(struct rad_dict_vendor_t *v, int id) { return NULL; }

@@ -311,6 +311,7 @@ struct rad_server_t *rad_req_free(struct rad_req_t *req)
 
 	assert(!req->active);
 	assert(!req->entry.next);
+	assert(!req->wakeup.func);
 
 	if (req->serv)
 		s = rad_server_put(req->serv, req->type);
@@ -455,8 +456,11 @@ out_err:
 		req->hnd.fd = -1;
 	}
 
-	if (async && req->sent)
-		req->sent(req, -1);
+	if (async) {
+		rad_server_req_exit(req);
+		if (req->sent)
+			req->sent(req, -1);
+	}
 
 	return -1;
 }
@@ -495,8 +499,11 @@ int rad_req_send(struct rad_req_t *req)
 				return -1;
 			}
 		}
-	} else
+	} else {
 		r = __rad_req_send(req, 0);
+		if (r)
+			rad_server_req_exit(req);
+	}
 
 	return r;
 }
@@ -526,10 +533,7 @@ int rad_req_read(struct triton_md_handler_t *h)
 
 	req->reply = pack;
 
-	if (req->active)
-		rad_server_req_exit(req);
-	else
-		rad_server_req_cancel(req, 0);
+	rad_server_req_exit(req);
 
 	if (req->log) {
 		req->log("recv ");
