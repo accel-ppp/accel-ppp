@@ -133,7 +133,7 @@ static void rad_acct_interim_update(struct triton_timer_t *t)
 	struct timespec ts;
 	int force = 0;
 
-	if (rpd->acct_req->entry.next || rpd->acct_req->timeout.tpd)
+	if (rpd->acct_req->wakeup.func || rpd->acct_req->timeout.tpd)
 		return;
 
 	if (rpd->session_timeout.expire_tv.tv_sec &&
@@ -423,8 +423,11 @@ static void rad_acct_stop_timeout(struct triton_timer_t *t)
 	}
 }
 
-static void start_deferred(struct rad_req_t *req)
+static void start_deferred(void *arg)
 {
+	struct rad_req_t *req = arg;
+
+	req->wakeup.func = NULL;
 	log_switch(triton_context_self(), NULL);
 	if (req->hnd.fd != -1) {
 		triton_md_register_handler(NULL, &req->hnd);
@@ -440,16 +443,16 @@ void rad_acct_stop_defer(struct radius_pd_t *rpd)
 {
 	struct rad_req_t *req = rpd->acct_req;
 
-	rad_server_req_cancel(req, 1);
-	if (req->hnd.tpd)
-		triton_md_unregister_handler(&req->hnd, 0);
+	rad_server_req_cancel(req);
 	rpd->acct_req = NULL;
 
 	req->rpd = NULL;
 	req->log = conf_verbose ? log_info1 : NULL;
 	req->timeout.expire = rad_acct_stop_timeout;
 
-	triton_context_call(NULL, (triton_event_func)start_deferred, req);
+	req->wakeup.func = start_deferred;
+	req->wakeup.arg = req;
+	triton_call_queue(NULL, &req->wakeup);
 }
 
 int rad_acct_stop(struct radius_pd_t *rpd)
@@ -461,7 +464,7 @@ int rad_acct_stop(struct radius_pd_t *rpd)
 		triton_timer_del(&rpd->acct_interim_timer);
 
 	if (req) {
-		rad_server_req_cancel(req, 1);
+		rad_server_req_cancel(req);
 
 		clock_gettime(CLOCK_MONOTONIC, &ts);
 		req->ts = ts.tv_sec;
