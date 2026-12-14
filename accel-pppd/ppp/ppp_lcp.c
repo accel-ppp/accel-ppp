@@ -662,9 +662,8 @@ static void send_echo_request(struct triton_timer_t *t)
 	} __attribute__((packed)) msg;
 
 	if (conf_echo_timeout) {
-		ap_session_read_stats(&lcp->ppp->ses, &stats);
-
-		if (lcp->last_ipackets != stats.rx_packets) {
+		if (ap_session_read_stats(&lcp->ppp->ses, &stats) == 0 &&
+		    lcp->last_ipackets != stats.rx_packets) {
 			lcp->last_ipackets = stats.rx_packets;
 			lcp->last_echo_ts = _time();
 			lcp->echo_sent = 0;
