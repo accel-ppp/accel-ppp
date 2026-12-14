@@ -365,7 +365,7 @@ static void ctx_thread(struct _triton_context_t *ctx)
 {
 	struct _triton_md_handler_t *h;
 	struct _triton_timer_t *t;
-	struct _triton_ctx_call_t *call;
+	struct triton_call_t *call;
 	uint64_t tt;
 	int events;
 
@@ -417,11 +417,15 @@ static void ctx_thread(struct _triton_context_t *ctx)
 		}
 
 		if (!list_empty(&ctx->pending_calls)) {
+			int pooled;
+
 			call = list_entry(ctx->pending_calls.next, typeof(*call), entry);
+			pooled = call->pooled; /* The callback can free its owner. */
 			list_del(&call->entry);
 			spin_unlock(&ctx->lock);
 			call->func(call->arg);
-			mempool_free(call);
+			if (pooled)
+				mempool_free(call);
 			continue;
 		}
 
@@ -545,7 +549,7 @@ int __export triton_context_register(struct triton_context_t *ud, void *bf_arg)
 void __export triton_context_unregister(struct triton_context_t *ud)
 {
 	struct _triton_context_t *ctx = (struct _triton_context_t *)ud->tpd;
-	struct _triton_ctx_call_t *call;
+	struct triton_call_t *call;
 	struct _triton_thread_t *t;
 
 	log_debug2("ctx %p: unregister\n", ctx);
@@ -553,7 +557,8 @@ void __export triton_context_unregister(struct triton_context_t *ud)
 	while (!list_empty(&ctx->pending_calls)) {
 		call = list_entry(ctx->pending_calls.next, typeof(*call), entry);
 		list_del(&call->entry);
-		mempool_free(call);
+		if (call->pooled)
+			mempool_free(call);
 	}
 
 	if (!list_empty(&ctx->handlers)) {
@@ -707,17 +712,10 @@ void __export triton_context_wakeup(struct triton_context_t *ud)
 		triton_thread_wakeup(ctx->thread);
 }
 
-int __export triton_context_call(struct triton_context_t *ud, void (*func)(void *), void *arg)
+void __export triton_call_queue(struct triton_context_t *ud, struct triton_call_t *call)
 {
-	struct _triton_context_t *ctx = ud ? (struct _triton_context_t *)ud->tpd : (struct _triton_context_t *)default_ctx.tpd;
-	struct _triton_ctx_call_t *call = mempool_alloc(call_pool);
+	struct _triton_context_t *ctx = (struct _triton_context_t *)(ud ? ud->tpd : default_ctx.tpd);
 	int r;
-
-	if (!call)
-		return -1;
-
-	call->func = func;
-	call->arg = arg;
 
 	spin_lock(&ctx->lock);
 	list_add_tail(&call->entry, &ctx->pending_calls);
@@ -726,7 +724,28 @@ int __export triton_context_call(struct triton_context_t *ud, void (*func)(void 
 
 	if (r)
 		triton_thread_wakeup(ctx->thread);
+}
 
+void __export triton_call_cancel(struct triton_context_t *ud, struct triton_call_t *call)
+{
+	struct _triton_context_t *ctx = (struct _triton_context_t *)(ud ? ud->tpd : default_ctx.tpd);
+
+	spin_lock(&ctx->lock);
+	if (call->entry.next)
+		list_del(&call->entry);
+	spin_unlock(&ctx->lock);
+}
+
+int __export triton_context_call(struct triton_context_t *ud, void (*func)(void *), void *arg)
+{
+	struct triton_call_t *call = mempool_alloc(call_pool);
+
+	if (!call)
+		return -1;
+	call->func = func;
+	call->arg = arg;
+	call->pooled = 1;
+	triton_call_queue(ud, call);
 	return 0;
 }
 
@@ -734,14 +753,18 @@ void __export triton_cancel_call(struct triton_context_t *ud, void (*func)(void 
 {
 	struct _triton_context_t *ctx = ud ? (struct _triton_context_t *)ud->tpd : (struct _triton_context_t *)default_ctx.tpd;
 	struct list_head *pos, *n;
-	struct _triton_ctx_call_t *call;
+	struct triton_call_t *call;
 	LIST_HEAD(rem_calls);
 
 	spin_lock(&ctx->lock);
 	list_for_each_safe(pos, n, &ctx->pending_calls) {
 		call = list_entry(pos, typeof(*call), entry);
-		if (call->func == func)
+		if (call->func != func)
+			continue;
+		if (call->pooled)
 			list_move(&call->entry, &rem_calls);
+		else
+			list_del(&call->entry);
 	}
 	spin_unlock(&ctx->lock);
 
@@ -819,7 +842,7 @@ int __export triton_init(const char *conf_file)
 	spinlock_init(&ctx_list_lock);
 
 	ctx_pool = mempool_create(sizeof(struct _triton_context_t));
-	call_pool = mempool_create(sizeof(struct _triton_ctx_call_t));
+	call_pool = mempool_create(sizeof(struct triton_call_t));
 
 	for (i = 0; i < CTX_PRIO_MAX; i++)
 		INIT_LIST_HEAD(&ctx_queue[i]);

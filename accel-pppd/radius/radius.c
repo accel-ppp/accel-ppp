@@ -917,7 +917,7 @@ static void ses_finishing(struct ap_session *ses)
 	}
 
 	if (rpd->auth_ctx) {
-		rad_server_req_cancel(rpd->auth_ctx->req, 1);
+		rad_server_req_cancel(rpd->auth_ctx->req);
 		rad_req_free(rpd->auth_ctx->req);
 		mempool_free(rpd->auth_ctx);
 		rpd->auth_ctx = NULL;
@@ -965,7 +965,7 @@ static void ses_finished(struct ap_session *ses)
 	pthread_rwlock_unlock(&sessions_lock);
 
 	if (rpd->auth_ctx) {
-		rad_server_req_cancel(rpd->auth_ctx->req, 1);
+		rad_server_req_cancel(rpd->auth_ctx->req);
 		rad_req_free(rpd->auth_ctx->req);
 		mempool_free(rpd->auth_ctx);
 		rpd->auth_ctx = NULL;
@@ -975,7 +975,7 @@ static void ses_finished(struct ap_session *ses)
 		if (rpd->acct_started)
 			rad_acct_stop_defer(rpd);
 		else {
-			rad_server_req_cancel(rpd->acct_req, 1);
+			rad_server_req_cancel(rpd->acct_req);
 			rad_req_free(rpd->acct_req);
 		}
 	}

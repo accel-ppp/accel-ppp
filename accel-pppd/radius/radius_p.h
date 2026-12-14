@@ -104,6 +104,8 @@ struct rad_req_t {
 	int prio;
 	int try;
 
+	/* The request context sets func while queued and clears it on dispatch or cancellation. */
+	struct triton_call_t wakeup;
 	unsigned int active:1;
 	unsigned int async:1;
 
@@ -254,7 +256,7 @@ struct rad_server_t *rad_server_put(struct rad_server_t *, int);
 char *rad_server_secret_dup(struct rad_server_t *);
 int rad_server_req_enter(struct rad_req_t *);
 void rad_server_req_exit(struct rad_req_t *);
-int rad_server_req_cancel(struct rad_req_t *, int full);
+void rad_server_req_cancel(struct rad_req_t *);
 int rad_server_realloc(struct rad_req_t *);
 void rad_server_fail(struct rad_server_t *);
 void rad_server_timeout(struct rad_server_t *);

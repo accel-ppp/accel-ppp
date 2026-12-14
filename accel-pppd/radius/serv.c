@@ -123,17 +123,22 @@ char *rad_server_secret_dup(struct rad_server_t *s)
 	return secret;
 }
 
-static void req_wakeup(struct rad_req_t *req)
+static void req_wakeup(void *arg)
 {
+	struct rad_req_t *req = arg;
 	struct timespec ts;
+
+	req->wakeup.func = NULL;
 
 	if (!req->rpd)
 	    log_switch(triton_context_self(), NULL);
 
 	log_ppp_debug("radius(%i): wakeup %p %i\n", req->serv->id, req, req->active);
 
-	if (!req->active)
+	if (!req->active) {
+		req->send(req, -1);
 		return;
+	}
 
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 
@@ -167,42 +172,39 @@ static void req_wakeup(struct rad_req_t *req)
 	}
 }
 
-static void req_wakeup_failed(struct rad_req_t *req)
+/* Called with the server lock held. A failed server retries queued requests
+ * without reserving slots. An unlimited server drains both priority queues. */
+static void wake_queued_requests(struct rad_server_t *s, int failed)
 {
-	if (!req->rpd)
-	    log_switch(triton_context_self(), NULL);
+	struct rad_req_t *req;
+	int prio;
 
-	req->send(req, -1);
+	for (prio = 0; prio < 2; prio++) {
+		while (!list_empty(&s->req_queue[prio])) {
+			if (!failed && s->req_limit && s->req_cnt >= s->req_limit)
+				return;
+
+			req = list_first_entry(&s->req_queue[prio], struct rad_req_t, entry);
+			list_del(&req->entry);
+			s->queue_cnt--;
+			if (!failed) {
+				s->req_cnt++;
+				req->active = 1;
+			}
+			triton_call_queue(req->rpd ? req->rpd->ses->ctrl->ctx : NULL, &req->wakeup);
+		}
+	}
 }
 
-int rad_server_req_cancel(struct rad_req_t *req, int full)
+void rad_server_req_cancel(struct rad_req_t *req)
 {
-	int r = 0;
-
-	pthread_mutex_lock(&req->serv->lock);
-	if (req->entry.next) {
-		list_del(&req->entry);
-		req->serv->queue_cnt--;
-		r = 1;
-	}
-	pthread_mutex_unlock(&req->serv->lock);
-
-	triton_cancel_call(req->rpd ? req->rpd->ses->ctrl->ctx : NULL, (triton_event_func)req_wakeup);
-	triton_cancel_call(req->rpd ? req->rpd->ses->ctrl->ctx : NULL, (triton_event_func)req_wakeup_failed);
-
-	if (!full)
-		return r;
-
-	if (req->active)
-		rad_server_req_exit(req);
+	rad_server_req_exit(req);
 
 	if (req->timeout.tpd)
 		triton_timer_del(&req->timeout);
 
 	if (req->hnd.tpd)
 		triton_md_unregister_handler(&req->hnd, 0);
-
-	return r;
 }
 
 int rad_server_req_enter(struct rad_req_t *req)
@@ -238,6 +240,8 @@ int rad_server_req_enter(struct rad_req_t *req)
 
 	if (req->serv->req_cnt >= req->serv->req_limit) {
 		if (req->send) {
+			req->wakeup.func = req_wakeup;
+			req->wakeup.arg = req;
 			list_add_tail(&req->entry, &req->serv->req_queue[req->prio]);
 			req->serv->queue_cnt++;
 			log_ppp_debug("radius(%i): queue %p\n", req->serv->id, req);
@@ -281,34 +285,26 @@ void rad_server_req_exit(struct rad_req_t *req)
 {
 	struct rad_server_t *serv = req->serv;
 
-	if (!req->serv->req_limit)
-		return;
+	pthread_mutex_lock(&serv->lock);
+	if (req->entry.next) {
+		list_del(&req->entry);
+		serv->queue_cnt--;
+	} else if (req->wakeup.func) {
+		/* A reply can beat the wakeup for an already dequeued retry. */
+		triton_call_cancel(req->rpd ? req->rpd->ses->ctrl->ctx : NULL, &req->wakeup);
+	}
+	req->wakeup.func = NULL;
 
-	assert(req->active);
+	if (!req->active) {
+		pthread_mutex_unlock(&serv->lock);
+		return;
+	}
 
 	req->active = 0;
-
-	pthread_mutex_lock(&serv->lock);
 	serv->req_cnt--;
 	log_ppp_debug("radius(%i): req_exit %i\n", serv->id, serv->req_cnt);
 	assert(serv->req_cnt >= 0);
-	if (serv->req_cnt < serv->req_limit) {
-		struct list_head *list = NULL;
-		if (!list_empty(&serv->req_queue[0]))
-			list = &serv->req_queue[0];
-		else if (!list_empty(&serv->req_queue[1]))
-			list = &serv->req_queue[1];
-
-		if (list) {
-			struct rad_req_t *r = list_entry(list->next, typeof(*r), entry);
-			log_ppp_debug("radius(%i): wakeup %p\n", serv->id, r);
-			list_del(&r->entry);
-			serv->queue_cnt--;
-			serv->req_cnt++;
-			r->active = 1;
-			triton_context_call(r->rpd ? r->rpd->ses->ctrl->ctx : NULL, (triton_event_func)req_wakeup, r);
-		}
-	}
+	wake_queued_requests(serv, 0);
 	pthread_mutex_unlock(&serv->lock);
 }
 
@@ -353,7 +349,6 @@ int rad_server_realloc(struct rad_req_t *req)
 
 void rad_server_fail(struct rad_server_t *s)
 {
-	struct rad_req_t *r;
 	struct timespec ts;
 
 	clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -366,19 +361,7 @@ void rad_server_fail(struct rad_server_t *s)
 		log_warn("radius: server(%i) not responding\n", s->id);
 	}
 
-	while (!list_empty(&s->req_queue[0])) {
-		r = list_entry(s->req_queue[0].next, typeof(*r), entry);
-		list_del(&r->entry);
-		triton_context_call(r->rpd ? r->rpd->ses->ctrl->ctx : NULL, (triton_event_func)req_wakeup_failed, r);
-	}
-
-	while (!list_empty(&s->req_queue[1])) {
-		r = list_entry(s->req_queue[1].next, typeof(*r), entry);
-		list_del(&r->entry);
-		triton_context_call(r->rpd ? r->rpd->ses->ctrl->ctx : NULL, (triton_event_func)req_wakeup_failed, r);
-	}
-
-	s->queue_cnt = 0;
+	wake_queued_requests(s, 1);
 	rad_server_stat_fail(s);
 
 	pthread_mutex_unlock(&s->lock);
@@ -687,6 +670,14 @@ static int show_stat_exec(const char *cmd, char * const *fields, int fields_cnt,
 	return CLI_CMD_OK;
 }
 
+static void update_req_limit(struct rad_server_t *s, int limit)
+{
+	if (s->req_limit != limit) {
+		s->req_limit = limit;
+		wake_queued_requests(s, 0);
+	}
+}
+
 static void __add_server(struct rad_server_t *s)
 {
 	struct rad_server_t *s1;
@@ -695,13 +686,13 @@ static void __add_server(struct rad_server_t *s)
 	list_for_each_entry(s1, &serv_list, entry) {
 		if (s1->addr == s->addr && s1->auth_port == s->auth_port && s1->acct_port == s->acct_port) {
 			s1->fail_timeout = s->fail_timeout;
-			s1->req_limit = s->req_limit;
 			s1->max_fail = s->max_fail;
 			s1->need_free = 0;
 			s1->bind_default = s->bind_default;
 			strcpy(s1->bind_device, s->bind_device);
 			/* adopt the freshly parsed secret so changes take effect on reload */
 			pthread_mutex_lock(&s1->lock);
+			update_req_limit(s1, s->req_limit);
 			old_secret = s1->secret;
 			s1->secret = s->secret;
 			s->secret = NULL;
@@ -1080,7 +1071,6 @@ static void load_config(void)
 	struct conf_sect_t *sect = conf_get_section("radius");
 	struct conf_option_t *opt;
 	struct rad_server_t *s;
-	struct rad_req_t *r;
 	struct list_head *pos, *n;
 	const char *opt1;
 
@@ -1124,17 +1114,9 @@ static void load_config(void)
 		if (s->need_free) {
 			list_del(&s->entry);
 
-			while (!list_empty(&s->req_queue[0])) {
-				r = list_entry(s->req_queue[0].next, typeof(*r), entry);
-				list_del(&r->entry);
-				triton_context_call(r->rpd->ses->ctrl->ctx, (triton_event_func)req_wakeup, r);
-			}
-
-			while (!list_empty(&s->req_queue[1])) {
-				r = list_entry(s->req_queue[1].next, typeof(*r), entry);
-				list_del(&r->entry);
-				triton_context_call(r->rpd->ses->ctrl->ctx, (triton_event_func)req_wakeup, r);
-			}
+			pthread_mutex_lock(&s->lock);
+			wake_queued_requests(s, 1);
+			pthread_mutex_unlock(&s->lock);
 
 			if (!s->client_cnt[0] && !s->client_cnt[1]) {
 				if (s->acct_on)

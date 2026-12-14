@@ -7,7 +7,7 @@ shift
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT HUP INT TERM
 cd "$root"
-names=${*:-"dhcpv6 radius vrf lcp mempool log_line ncp ipv6cp"}
+names=${*:-"dhcpv6 radius radius_queue vrf lcp mempool log_line ncp ipv6cp"}
 for name in $names; do
 	extra=
 	# LCP's global layer table retains the whole daemon under ASan; its test
