@@ -20,12 +20,14 @@ sh tests/unit/run_safeguards.sh build log_line
 These tests do not require installed kernel modules or root privileges. The
 sanitizer runtime needs an environment that permits its process inspection.
 
-The runner has six suites: `dhcpv6`, `radius`, `vrf`, `lcp`, `mempool`, and
-`log_line`. With no names it runs all six:
+With no test names, the runner executes all suites:
 
 ```bash
 sh tests/unit/run_safeguards.sh build
 ```
+
+The DHCPv4 suite checks Captive Portal option (114) encoding, configuration
+reload, relay precedence and reply buffer exhaustion.
 
 The DHCPv6 suite checks bounded DNS replies and failure propagation when
 non-truncatable options exhaust reply space. The

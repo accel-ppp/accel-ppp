@@ -384,6 +384,16 @@ Specifies lease rebind time (option 59) in seconds to be sent to dhcp client.
 .BI "max-lease-time=" n
 Specifies max lease time in seconds, after this time session will be terminated if client won't renew it.
 .TP
+.BI "captive-portal-url=" uri
+Advertises the Captive Portal API URI in DHCPv4 DHCPOFFER and DHCPACK messages
+using option 114 (RFC 8910), even if the client did not request the option.
+Specify an HTTPS URI (RFC 8908) or urn:ietf:params:capport:unrestricted,
+at most 255 bytes long. The terminating NUL is not transmitted.
+If set, this value overrides option 114 received via DHCP relay or RADIUS;
+if unset, existing options are forwarded as before.
+An empty or invalid value disables the local option.
+Changes take effect on subsequent DHCP replies after configuration reload.
+.TP
 .BI "unit-cache=" n
 Specifies number of interfaces to keep in cache. It means that don't destroy interface after corresponding session is destroyed, instead place it to cache and use it later for new sessions repeatedly.
 This should reduce kernel-level interface creation/deletion rate lack.

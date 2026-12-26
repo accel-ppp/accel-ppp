@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <errno.h>
 #include <string.h>
+#include <strings.h>
+#include <ctype.h>
 #include <pthread.h>
 #include <fcntl.h>
 #include <sys/socket.h>
@@ -41,6 +43,8 @@ static in_addr_t conf_dns1;
 static in_addr_t conf_dns2;
 static in_addr_t conf_wins1;
 static in_addr_t conf_wins2;
+static char conf_captive_portal_url[255];
+static int conf_captive_portal_url_len;
 
 static mempool_t pack_pool;
 static mempool_t opt_pool;
@@ -828,7 +832,8 @@ int dhcpv4_send_reply(int msg_type, struct dhcpv4_serv *serv, struct dhcpv4_pack
 	if (relay) {
 		list_for_each_entry(opt, &relay->options, entry) {
 			if (opt->type == 53 || opt->type == 54 || opt->type == 51 || opt->type == 58 ||
-			    opt->type == 1 || (opt->type == 3 && router) || opt->type == 82)
+			    opt->type == 1 || (opt->type == 3 && router) || opt->type == 82 ||
+			    (opt->type == 114 && conf_captive_portal_url_len))
 				continue;
 			else if (opt->type == 6)
 				dns_avail = 1;
@@ -854,6 +859,16 @@ int dhcpv4_send_reply(int msg_type, struct dhcpv4_serv *serv, struct dhcpv4_pack
 		if (conf_wins2)
 			addr[wins_avail++] = conf_wins2;
 		if (wins_avail && dhcpv4_packet_add_opt(pack, 44, addr, wins_avail * sizeof(addr[0])))
+			goto out_err;
+	}
+
+	/* Do not let portal discovery consume space needed for Option 82 and END. */
+	if (conf_captive_portal_url_len) {
+		int relay_len = req->relay_agent ? req->relay_agent->len + 2 : 0;
+
+		if (pack->data + BUF_SIZE - pack->ptr < conf_captive_portal_url_len + 2 + relay_len + 1)
+			log_ppp_warn("dhcpv4: no space for captive portal option\n");
+		else if (dhcpv4_packet_add_opt(pack, 114, conf_captive_portal_url, conf_captive_portal_url_len))
 			goto out_err;
 	}
 
@@ -1352,9 +1367,46 @@ out:
 	return NULL;
 }
 
+static void load_captive_portal_url(const char *url)
+{
+	const char *p;
+	size_t len;
+
+	conf_captive_portal_url_len = 0;
+	if (!url || !*url)
+		return;
+
+	len = strlen(url);
+	if (len > sizeof(conf_captive_portal_url)) {
+		log_error("dhcpv4: captive-portal-url exceeds 255 bytes\n");
+		return;
+	}
+
+	if (strcmp(url, "urn:ietf:params:capport:unrestricted") &&
+	    (strncasecmp(url, "https://", 8) || !url[8] || strchr(":/?#", url[8]) ||
+	     strspn(url, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+			 "0123456789-._~:/?#[]@!$&'()*+,;=%") != len)) {
+		goto invalid;
+	}
+
+	for (p = url; (p = strchr(p, '%')); p += 3) {
+		if (!isxdigit((unsigned char)p[1]) || !isxdigit((unsigned char)p[2]))
+			goto invalid;
+	}
+
+	memcpy(conf_captive_portal_url, url, len);
+	conf_captive_portal_url_len = len;
+	return;
+
+invalid:
+	log_error("dhcpv4: invalid captive-portal-url (expected HTTPS URI or unrestricted URN)\n");
+}
+
 static void load_config()
 {
 	const char *opt;
+
+	load_captive_portal_url(conf_get_opt("ipoe", "captive-portal-url"));
 
 	opt = conf_get_opt("ipoe", "verbose");
 	if (opt)
