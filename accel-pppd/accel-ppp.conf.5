@@ -994,6 +994,14 @@ or unix pathname/abstract socket.
 If this option is given then sstp server will bind to specified port.
 Default is 443.
 .TP
+.BI "backlog=" n
+Maximum number of incoming connections that can wait to be accepted. If more
+clients connect at the same time, for example after a restart of the server,
+their connections may be refused. The value must be from 1 to 4096, and the
+kernel also limits it to net.core.somaxconn. Changing backlog requires a daemon
+restart.
+Default is 10.
+.TP
 .BI "verbose=" n
 If this option is given and 
 .B n

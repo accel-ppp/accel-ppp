@@ -5,6 +5,8 @@
 
 /* Constants */
 #define SSTP_PORT			443
+#define SSTP_BACKLOG			10
+#define SSTP_BACKLOG_MAX		4096
 #define SSTP_HTTP_METHOD		"SSTP_DUPLEX_POST"
 #define SSTP_HTTP_URI			"/sra_{BA195980-CD49-458b-9E23-C84EE0ADCD75}/"
 #define SSTP_VERSION			0x10
