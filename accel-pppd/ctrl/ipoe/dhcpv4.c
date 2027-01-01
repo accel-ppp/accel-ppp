@@ -29,6 +29,7 @@
 #include "dhcpv4.h"
 
 #define BUF_SIZE 4096
+#define DHCP_MIN_MESSAGE_SIZE 576
 
 struct dhcpv4_relay_ctx {
 	struct list_head entry;
@@ -41,6 +42,7 @@ static in_addr_t conf_dns1;
 static in_addr_t conf_dns2;
 static in_addr_t conf_wins1;
 static in_addr_t conf_wins2;
+static LIST_HEAD(conf_options);
 
 static mempool_t pack_pool;
 static mempool_t opt_pool;
@@ -699,7 +701,8 @@ static int dhcpv4_send_raw(struct dhcpv4_serv *serv, struct dhcpv4_packet *pack,
 	hdr->ip.tot_len = ntohs(sizeof(hdr->ip) + sizeof(hdr->udp) + len);
 	hdr->ip.check = ip_csum((uint16_t *)&hdr->ip, sizeof(hdr->ip));
 
-	n = sendto(raw_sock, hdr, sizeof(*hdr) + len, 0, (struct sockaddr *)&ll_addr, sizeof(ll_addr));
+	len += sizeof(*hdr);
+	n = sendto(raw_sock, hdr, len, 0, (struct sockaddr *)&ll_addr, sizeof(ll_addr));
 	if (n != len)
 		return -1;
 
@@ -729,15 +732,17 @@ static int dhcpv4_send_udp(struct dhcpv4_serv *serv, struct dhcpv4_packet *pack,
 	return 0;
 }
 
+static int option_fits(const struct dhcpv4_packet *pack, int len, int limit)
+{
+	/* Include the type, length and trailing END marker. */
+	return pack->ptr - pack->data + 2 + len + 1 <= limit;
+}
+
 int dhcpv4_packet_add_opt(struct dhcpv4_packet *pack, int type, const void *data, int len)
 {
 	struct dhcpv4_option *opt;
 
-	if (len < 0 || len > 255)
-		return -1;
-
-	/* Keep one byte for the trailing 0xff end option. */
-	if (pack->data + BUF_SIZE - pack->ptr < 2 + len + 1)
+	if (len < 0 || len > UINT8_MAX || !option_fits(pack, len, BUF_SIZE))
 		return -1;
 
 	opt = mempool_alloc(opt_pool);
@@ -773,6 +778,63 @@ static inline int dhcpv4_packet_add_opt_u32(struct dhcpv4_packet *pack, int type
 {
 	val = htonl(val);
 	return dhcpv4_packet_add_opt(pack, type, &val, 4);
+}
+
+/* Raw Ethernet replies cannot be fragmented. The link MTU may change
+ * after the server socket is opened, including on an IPoE reload. */
+static int reply_mtu(const struct dhcpv4_serv *serv)
+{
+	struct ifreq ifr = { .ifr_ifindex = serv->ifindex };
+
+	if (ioctl(serv->hnd.fd, SIOCGIFNAME, &ifr) ||
+	    ioctl(serv->hnd.fd, SIOCGIFMTU, &ifr))
+		return DHCP_MIN_MESSAGE_SIZE;
+	return ifr.ifr_mtu;
+}
+
+static int add_config_options(struct dhcpv4_packet *pack, struct dhcpv4_packet *req, int mtu)
+{
+	enum { OPTIONAL, REQUESTED, PRESENT };
+	uint8_t state[256] = { 0 };
+	struct dhcpv4_option *opt;
+	int i, priority, limit = DHCP_MIN_MESSAGE_SIZE;
+
+	list_for_each_entry(opt, &req->options, entry) {
+		if (opt->type == DHCP_Parameter_Request_List) {
+			for (i = 0; i < opt->len; i++)
+				state[opt->data[i]] = REQUESTED;
+		} else if (opt->type == DHCP_DHCP_Maximum_Msg_Size && opt->len == 2) {
+			limit = max(DHCP_MIN_MESSAGE_SIZE, u_read_be16(opt->data));
+		}
+	}
+
+	/* Option 57 includes IP and UDP headers. Keep room for the relay agent. */
+	limit = min(limit, mtu);
+	limit -= sizeof(struct iphdr) + sizeof(struct udphdr);
+	limit = min(limit, BUF_SIZE);
+	if (req->relay_agent)
+		limit -= 2 + req->relay_agent->len;
+
+	list_for_each_entry(opt, &pack->options, entry)
+		state[opt->type] = PRESENT;
+
+	for (priority = REQUESTED; priority >= OPTIONAL; priority--) {
+		list_for_each_entry(opt, &conf_options, entry) {
+			if (state[opt->type] != priority)
+				continue;
+			/* RFC 8925 forbids sending option 108 unsolicited. */
+			if (opt->type == DHCP_IPV6_ONLY_PREFERRED && priority != REQUESTED)
+				continue;
+			if (!option_fits(pack, opt->len, limit)) {
+				if (conf_verbose)
+					log_ppp_warn("dhcpv4: no space for dhcp-option %u\n", opt->type);
+				continue;
+			}
+			if (dhcpv4_packet_add_opt(pack, opt->type, opt->data, opt->len))
+				return -1;
+		}
+	}
+	return 0;
 }
 
 int dhcpv4_send_reply(int msg_type, struct dhcpv4_serv *serv, struct dhcpv4_packet *req,
@@ -828,7 +890,8 @@ int dhcpv4_send_reply(int msg_type, struct dhcpv4_serv *serv, struct dhcpv4_pack
 	if (relay) {
 		list_for_each_entry(opt, &relay->options, entry) {
 			if (opt->type == 53 || opt->type == 54 || opt->type == 51 || opt->type == 58 ||
-			    opt->type == 1 || (opt->type == 3 && router) || opt->type == 82)
+			    (opt->type == 59 && rebind_time) || opt->type == 1 ||
+			    (opt->type == 3 && router) || opt->type == 82)
 				continue;
 			else if (opt->type == 6)
 				dns_avail = 1;
@@ -856,6 +919,9 @@ int dhcpv4_send_reply(int msg_type, struct dhcpv4_serv *serv, struct dhcpv4_pack
 		if (wins_avail && dhcpv4_packet_add_opt(pack, 44, addr, wins_avail * sizeof(addr[0])))
 			goto out_err;
 	}
+
+	if (!list_empty(&conf_options) && add_config_options(pack, req, reply_mtu(serv)))
+		goto out_err;
 
 	if (req->relay_agent && dhcpv4_packet_add_opt(pack, 82, req->relay_agent->data, req->relay_agent->len))
 		goto out_err;
@@ -1352,29 +1418,71 @@ out:
 	return NULL;
 }
 
+static void load_options(void)
+{
+	struct conf_sect_t *s = conf_get_section("ipoe");
+	struct conf_option_t *opt;
+	struct dhcpv4_option *item;
+	uint8_t code, data[UINT8_MAX], seen[256] = { 0 };
+	int len;
+
+	while (!list_empty(&conf_options)) {
+		item = list_entry(conf_options.next, typeof(*item), entry);
+		list_del(&item->entry);
+		_free(item);
+	}
+	if (!s)
+		return;
+
+	list_for_each_entry(opt, &s->items, entry) {
+		const char *value = opt->val ?: "";
+
+		if (strcmp(opt->name, "dhcp-option"))
+			continue;
+		len = dhcpv4_parse_option(value, &code, data);
+		if (len < 0) {
+			log_error("ipoe: invalid dhcp-option '%.*s'\n", (int)strcspn(value, ","), value);
+			continue;
+		}
+		if (seen[code]) {
+			log_error("ipoe: duplicate dhcp-option %u\n", code);
+			continue;
+		}
+
+		item = _malloc(sizeof(*item) + len);
+		if (!item) {
+			log_emerg("ipoe: out of memory for dhcp-option\n");
+			return;
+		}
+		item->type = code;
+		item->len = len;
+		item->data = (uint8_t *)(item + 1);
+		memcpy(item->data, data, len);
+		list_add_tail(&item->entry, &conf_options);
+		seen[code] = 1;
+	}
+}
+
 static void load_config()
 {
 	const char *opt;
 
+	load_options();
+
 	opt = conf_get_opt("ipoe", "verbose");
-	if (opt)
-		conf_verbose = atoi(opt);
+	conf_verbose = opt ? atoi(opt) : 0;
 
 	opt = conf_get_opt("dns", "dns1");
-	if (opt)
-		conf_dns1 = inet_addr(opt);
+	conf_dns1 = opt ? inet_addr(opt) : 0;
 
 	opt = conf_get_opt("dns", "dns2");
-	if (opt)
-		conf_dns2 = inet_addr(opt);
+	conf_dns2 = opt ? inet_addr(opt) : 0;
 
 	opt = conf_get_opt("wins", "wins1");
-	if (opt)
-		conf_wins1 = inet_addr(opt);
+	conf_wins1 = opt ? inet_addr(opt) : 0;
 
 	opt = conf_get_opt("wins", "wins2");
-	if (opt)
-		conf_wins2 = inet_addr(opt);
+	conf_wins2 = opt ? inet_addr(opt) : 0;
 }
 
 static void init()

@@ -7,7 +7,7 @@ shift
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT HUP INT TERM
 cd "$root"
-names=${*:-"dhcpv6 radius radius_queue vrf lcp mempool log_line ncp ipv6cp"}
+names=${*:-"dhcpv4 dhcpv6 radius radius_queue vrf lcp mempool log_line ncp ipv6cp"}
 for name in $names; do
 	extra=
 	# LCP's global layer table retains the whole daemon under ASan; its test
@@ -24,7 +24,9 @@ for name in $names; do
 			;;
 	esac
 	set -- "tests/unit/${name}_safeguards_test.c"
-	if [ "$name" = dhcpv6 ]; then
+	if [ "$name" = dhcpv4 ]; then
+		set -- "$@" accel-pppd/ctrl/ipoe/dhcpv4_options.c accel-pppd/triton/conf_file.c accel-pppd/utils.c
+	elif [ "$name" = dhcpv6 ]; then
 		set -- "$@" accel-pppd/ipv6_dns.c
 	fi
 	${CC:-cc} -O1 -g -Wall -Wno-unused-function -Wno-unused-result -D_GNU_SOURCE -DAP_SESSIONID_LEN=16 \

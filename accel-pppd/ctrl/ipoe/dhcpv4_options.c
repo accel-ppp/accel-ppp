@@ -6,6 +6,8 @@
 #include <arpa/inet.h>
 
 #include "dhcpv4.h"
+#include "dhcp_attr_defs.h"
+#include "utils.h"
 
 struct known_option
 {
@@ -64,26 +66,124 @@ static struct known_option options[] = {
   { 0 },
 };
 
+static int valid_option_length(int code, int len)
+{
+	const struct known_option *opt;
+
+	for (opt = options; opt->type; opt++) {
+		if (opt->type == code)
+			return len >= opt->min_len && len <= opt->max_len && !(len % opt->elem_size);
+	}
+
+	return 1;
+}
+
 int dhcpv4_check_options(struct dhcpv4_packet *pack)
 {
 	struct dhcpv4_option *opt;
-	struct known_option *kopt;
 
 	list_for_each_entry(opt, &pack->options, entry) {
-		for (kopt = options; kopt->type; kopt++) {
-			if (kopt->type != opt->type)
-				continue;
-			if (opt->len < kopt->min_len)
-				return -1;
-			if (opt->len > kopt->max_len)
-				return -1;
-			if (opt->len % kopt->elem_size != 0)
-				return -1;
-			break;
-		}
+		if (!valid_option_length(opt->type, opt->len))
+			return -1;
 	}
 
 	return 0;
+}
+
+static int parse_string(const char *value, uint8_t *data)
+{
+	size_t len = strlen(value);
+
+	if (len > UINT8_MAX)
+		return -1;
+	memcpy(data, value, len);
+	return len;
+}
+
+static int parse_hex(const char *value, uint8_t *data)
+{
+	size_t i, len = strlen(value);
+
+	if (len > 2 * UINT8_MAX || len % 2 || strspn(value, "0123456789abcdefABCDEF") != len)
+		return -1;
+
+	for (i = 0; i < len / 2; i++) {
+		char pair[] = { value[2 * i], value[2 * i + 1], 0 };
+
+		data[i] = strtoul(pair, NULL, 16);
+	}
+	return len / 2;
+}
+
+static int parse_ipaddr(const char *value, uint8_t *data)
+{
+	struct in_addr addr;
+	size_t n, len = 0;
+
+	for (;;) {
+		n = u_parse_ip4addr(value, &addr);
+		if (!n || len + sizeof(addr) > UINT8_MAX)
+			return -1;
+		memcpy(data + len, &addr, sizeof(addr));
+		len += sizeof(addr);
+		value += n;
+		if (!*value)
+			return len;
+		if (*value++ != ',')
+			return -1;
+	}
+}
+
+/* Only supplemental reply options can be set by the administrator. */
+static int configurable_option(uint8_t code)
+{
+	switch (code) {
+	case 0:
+	case DHCP_Subnet_Mask:
+	case DHCP_Router_Address:
+	case DHCP_Requested_IP_Address:
+	case DHCP_IP_Address_Lease_Time:
+	case DHCP_Overload:
+	case DHCP_Message_Type:
+	case DHCP_DHCP_Server_Identifier:
+	case DHCP_Parameter_Request_List:
+	case DHCP_DHCP_Maximum_Msg_Size:
+	case DHCP_Renewal_Time:
+	case DHCP_Rebinding_Time:
+	case DHCP_Client_Identifier:
+	case DHCP_Rapid_Commit:
+	case DHCP_Relay_Agent_Information:
+	case DHCP_End_Of_Options:
+		return 0;
+	default:
+		return 1;
+	}
+}
+
+/* Decode code,type,value once at configuration load. Strings may contain commas. */
+int dhcpv4_parse_option(const char *str, uint8_t *code, uint8_t data[UINT8_MAX])
+{
+	size_t n = u_parse_u8(str, code);
+	int len;
+
+	if (!n || str[n] != ',' || !configurable_option(*code))
+		return -1;
+
+	str += n + 1;
+	if (!strncmp(str, "string,", 7))
+		len = parse_string(str + 7, data);
+	else if (!strncmp(str, "ipaddr,", 7))
+		len = parse_ipaddr(str + 7, data);
+	else if (!strncmp(str, "hex,", 4))
+		len = parse_hex(str + 4, data);
+	else
+		return -1;
+
+	if (len <= 0 || !valid_option_length(*code, len))
+		return -1;
+	if (*code == DHCP_IPV6_ONLY_PREFERRED && len != 4)
+		return -1;
+	return len;
 }
 
 void dhcpv4_print_options(struct dhcpv4_packet *pack, void (*print)(const char *fmt, ...))
