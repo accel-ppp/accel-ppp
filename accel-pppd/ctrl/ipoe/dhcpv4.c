@@ -1440,8 +1440,18 @@ static void load_options(void)
 		if (strcmp(opt->name, "dhcp-option"))
 			continue;
 		len = dhcpv4_parse_option(value, &code, data);
+		if (len == -ENOMEM) {
+			log_emerg("ipoe: out of memory for dhcp-option\n");
+			return;
+		}
 		if (len < 0) {
-			log_error("ipoe: invalid dhcp-option '%.*s'\n", (int)strcspn(value, ","), value);
+			const char *reason = "invalid option or value";
+
+			if (len == -ENOSYS)
+				reason = "named options require the radius module";
+			else if (len == -ENOENT)
+				reason = "unknown DHCP dictionary attribute";
+			log_error("ipoe: dhcp-option '%.*s': %s\n", (int)strcspn(value, ","), value, reason);
 			continue;
 		}
 		if (seen[code]) {

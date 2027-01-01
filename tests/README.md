@@ -27,8 +27,10 @@ The runner covers `dhcpv4`, `dhcpv6`, `radius`, `radius_queue`, `vrf`, `lcp`,
 sh tests/unit/run_safeguards.sh build
 ```
 
-The DHCPv4 suite checks configured option encoding, reload, precedence and
-reply size limits, including space for the relay agent and end marker.
+The DHCPv4 suite checks numeric options, names from the shipped DHCP dictionary,
+behavior without the RADIUS module, precedence and reloads that change or remove
+options. It verifies client and interface size limits, including space for the
+relay agent and end marker.
 The DHCPv6 suite checks bounded DNS replies and failure propagation when
 non-truncatable options exhaust reply space. The
 [integration validation record](../docs/ng40-safeguards-review.md#validation)

@@ -80,6 +80,24 @@ See the [FreeRADIUS users-file reference](https://www.freeradius.org/radiusd/man
 for entry matching and reply-list syntax. Integrate these reply attributes with
 the authentication policy used by your deployment.
 
+## Local defaults
+
+Set `dhcp-option` in `[ipoe]` to supply defaults when a reply omits an option.
+An option supplied by RADIUS, a relay or the built-in IPoE settings takes
+precedence. For example, the following configuration supplies three defaults.
+
+```ini
+[ipoe]
+dhcp-option=DHCP-URL,https://wifi.example.org/api
+dhcp-option=DHCP-Interface-MTU-Size,1450
+dhcp-option=224,hex,01020304
+```
+
+Names use the local DHCP dictionary loaded by the `radius` module. The lookup
+does not send a RADIUS request. Without the module, use numeric codes and
+explicit types such as `dhcp-option=114,string,https://wifi.example.org/api`.
+Each code can appear only once across the two forms.
+
 ## Notes
 
 * Preserve `format=2,1` when defining the DHCP vendor on the RADIUS server.

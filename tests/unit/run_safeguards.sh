@@ -26,6 +26,7 @@ for name in $names; do
 	set -- "tests/unit/${name}_safeguards_test.c"
 	if [ "$name" = dhcpv4 ]; then
 		set -- "$@" accel-pppd/ctrl/ipoe/dhcpv4_options.c accel-pppd/triton/conf_file.c accel-pppd/utils.c
+		set -- "$@" -DRADIUS accel-pppd/radius/dict.c
 	elif [ "$name" = dhcpv6 ]; then
 		set -- "$@" accel-pppd/ipv6_dns.c
 	fi

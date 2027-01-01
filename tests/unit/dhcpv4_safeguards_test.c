@@ -14,12 +14,19 @@ static int mock_ioctl(int, unsigned long, struct ifreq *);
 #include "../../accel-pppd/ctrl/ipoe/dhcpv4.c"
 #undef sendto
 #undef ioctl
+#include "radius/radius_p.h"
 
 static uint8_t response[BUF_SIZE];
 static const uint8_t *option[256];
 static size_t response_len;
 static int errors, sent;
 static int link_mtu = 1500;
+static int radius_loaded;
+
+int triton_module_loaded(const char *name)
+{
+	return radius_loaded && !strcmp(name, "radius");
+}
 
 void *mempool_alloc(mempool_t *pool) { return calloc(1, (size_t)pool); }
 void mempool_free(void *ptr) { free(ptr); }
@@ -222,6 +229,88 @@ static void check_space(struct dhcpv4_packet *req)
 	link_mtu = 1500;
 }
 
+static void check_named(struct dhcpv4_packet *req)
+{
+	const char *invalid[] = {
+		"DHCP-URL", "DHCP-URL,", "DHCP-URL,0x", "DHCP-Vendor,0xabc",
+		"DHCP-Missing,x", "dhcp-url,x", "User-Name,x", "DHCP-Agent-Circuit-Id,x",
+		"DHCP-Your-IP-Address,192.0.2.1", "DHCP-Subnet-Mask,255.255.255.0",
+		"DHCP-Etherboot,x", "DHCP-Relay-Agent-Information,x",
+		"DHCP-Swap-Server,192.0.2.1,192.0.2.2", "DHCP-NTP-Servers,192.0.2.256",
+		"DHCP-Default-TCP-TTL,256", "DHCP-Interface-MTU-Size,65536",
+		"DHCP-ARP-Cache-Timeout,4294967296", "DHCP-Interface-MTU-Size,1,2",
+		"DHCP-Path-MTU-Plateau-Table,1,", "DHCP-Default-TCP-TTL,-1", NULL
+	};
+	const char url[] = "https://wifi.example.org/api?a=1,2";
+	struct rad_packet_t rad = { .code = CODE_ACCESS_ACCEPT };
+	struct rad_attr_t attr = { .raw = "upstream", .len = 8 };
+	struct dhcpv4_packet *upstream;
+	char line[320] = "DHCP-Path-MTU-Plateau-Table,1";
+	uint8_t code, data[255];
+	int i;
+
+	/* Numeric options still work when the module or DHCP vendor is missing. */
+	assert(dhcpv4_parse_option("DHCP-URL,x", &code, data) == -ENOSYS);
+	configure("dhcp-option=DHCP-URL,ignored\ndhcp-option=114,string,local");
+	assert(errors == 1);
+	reply(DHCPOFFER, req, NULL);
+	expect(114, "local", 5);
+	assert(!rad_dict_load("accel-pppd/radius/dict/dictionary.rfc2865"));
+	radius_loaded = 1;
+	assert(dhcpv4_parse_option("DHCP-URL,x", &code, data) == -ENOENT);
+	assert(!rad_dict_load("accel-pppd/radius/dict/dictionary.dhcp"));
+	for (i = 0; invalid[i]; i++)
+		assert(dhcpv4_parse_option(invalid[i], &code, data) < 0);
+	for (i = 1; i < 127; i++)
+		strcat(line, ",1");
+	assert(dhcpv4_parse_option(line, &code, data) == 254);
+	strcat(line, ",1");
+	assert(dhcpv4_parse_option(line, &code, data) < 0);
+
+	configure("dhcp-option=DHCP-URL,https://wifi.example.org/api?a=1,2\n"
+		  "dhcp-option=DHCP-Domain-Name,0x1234\n"
+		  "dhcp-option=DHCP-Vendor,0x0103414243\n"
+		  "dhcp-option=DHCP-NTP-Servers,192.0.2.10,192.0.2.11\n"
+		  "dhcp-option=DHCP-Interface-MTU-Size,1450\n"
+		  "dhcp-option=DHCP-Path-MTU-Plateau-Table,576,1500\n"
+		  "dhcp-option=DHCP-Default-TCP-TTL,255\n"
+		  "dhcp-option=DHCP-ARP-Cache-Timeout,16909060\n"
+		  "dhcp-option=224,hex,ff\n"
+		  "dhcp-option=114,string,duplicate");
+	assert(errors == 1);
+	reply(DHCPOFFER, req, NULL);
+	expect(114, url, strlen(url));
+	expect(15, "0x1234", 6);
+	expect(43, "\x01\x03" "ABC", 5);
+	expect(42, "\xc0\x00\x02\x0a\xc0\x00\x02\x0b", 8);
+	expect(26, "\x05\xaa", 2);
+	expect(25, "\x02\x40\x05\xdc", 4);
+	expect(37, "\xff", 1);
+	expect(35, "\x01\x02\x03\x04", 4);
+	expect(224, "\xff", 1);
+
+	/* An Access-Accept overrides only the corresponding local default. */
+	INIT_LIST_HEAD(&rad.attrs);
+	attr.vendor = rad_dict_find_vendor_id(VENDOR_DHCP);
+	attr.attr = rad_dict_find_vendor_attr(attr.vendor, "DHCP-URL");
+	list_add_tail(&attr.entry, &rad.attrs);
+	upstream = dhcpv4_clone_radius(&rad);
+	assert(upstream);
+	reply(DHCPACK, req, upstream);
+	expect(114, "upstream", 8);
+	expect(26, "\x05\xaa", 2);
+	dhcpv4_packet_free(upstream);
+
+	/* A reload may switch forms. The first valid entry for a code wins. */
+	configure("dhcp-option=114,string,reloaded\ndhcp-option=DHCP-URL,duplicate\n"
+		  "dhcp-option=42,ipaddr,invalid\ndhcp-option=DHCP-NTP-Servers,192.0.2.1");
+	assert(errors == 2);
+	reply(DHCPACK, req, NULL);
+	expect(114, "reloaded", 8);
+	expect(42, "\xc0\x00\x02\x01", 4);
+	assert(!option[26] && !option[224]);
+}
+
 static void check_dns_wins(struct dhcpv4_packet *req)
 {
 	configure("[dns]\ndns1=192.0.2.5\ndns2=192.0.2.6\n[wins]\nwins1=192.0.2.7\nwins2=192.0.2.8");
@@ -257,6 +346,9 @@ int main(void)
 	dhcpv4_packet_free(req);
 	req = dhcpv4_packet_alloc();
 	check_space(req);
+	dhcpv4_packet_free(req);
+	req = dhcpv4_packet_alloc();
+	check_named(req);
 	check_dns_wins(req);
 	dhcpv4_packet_free(req);
 	puts("DHCPv4 safeguards: PASS");

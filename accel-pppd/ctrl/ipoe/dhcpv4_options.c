@@ -2,11 +2,15 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <ctype.h>
+#include <errno.h>
 #include <arpa/inet.h>
 
 #include "dhcpv4.h"
 #include "dhcp_attr_defs.h"
+#include "memdebug.h"
+#include "radius.h"
 #include "utils.h"
 
 struct known_option
@@ -160,26 +164,117 @@ static int configurable_option(uint8_t code)
 	}
 }
 
-/* Decode code,type,value once at configuration load. Strings may contain commas. */
-int dhcpv4_parse_option(const char *str, uint8_t *code, uint8_t data[UINT8_MAX])
+static int parse_numeric_option(const char *str, uint8_t *code, uint8_t *data)
 {
 	size_t n = u_parse_u8(str, code);
-	int len;
 
-	if (!n || str[n] != ',' || !configurable_option(*code))
+	if (!n || str[n] != ',')
 		return -1;
 
 	str += n + 1;
 	if (!strncmp(str, "string,", 7))
-		len = parse_string(str + 7, data);
-	else if (!strncmp(str, "ipaddr,", 7))
-		len = parse_ipaddr(str + 7, data);
-	else if (!strncmp(str, "hex,", 4))
-		len = parse_hex(str + 4, data);
-	else
-		return -1;
+		return parse_string(str + 7, data);
+	if (!strncmp(str, "ipaddr,", 7))
+		return parse_ipaddr(str + 7, data);
+	if (!strncmp(str, "hex,", 4))
+		return parse_hex(str + 4, data);
+	return -1;
+}
 
-	if (len <= 0 || !valid_option_length(*code, len))
+#ifdef RADIUS
+static int parse_integer(const char *value, uint8_t *data, size_t size)
+{
+	uint32_t val;
+	size_t n, len = 0;
+
+	for (;;) {
+		n = u_parse_u32(value, &val);
+		if (!n || len + size > UINT8_MAX)
+			return -1;
+		if (size == 1 && val <= UINT8_MAX)
+			data[len] = val;
+		else if (size == 2 && val <= UINT16_MAX)
+			u_write_be16(data + len, val);
+		else if (size == 4)
+			u_write_be32(data + len, val);
+		else
+			return -1;
+		len += size;
+		value += n;
+		if (!*value)
+			return len;
+		if (*value++ != ',')
+			return -1;
+	}
+}
+#endif
+
+static int parse_named_option(const char *str, uint8_t *code, uint8_t *data)
+{
+#ifdef RADIUS
+	struct rad_dict_vendor_t *vendor;
+	const struct rad_dict_attr_t *attr;
+	const char *value = strchr(str, ',');
+	char *name;
+
+	if (!value || value == str || !value[1])
+		return -1;
+	if (!triton_module_loaded("radius"))
+		return -ENOSYS;
+	vendor = rad_dict_find_vendor_id(VENDOR_DHCP);
+	if (!vendor)
+		return -ENOENT;
+
+	name = _strndup(str, value - str);
+	if (!name)
+		return -ENOMEM;
+	attr = rad_dict_find_vendor_attr(vendor, name);
+	_free(name);
+	if (!attr)
+		return -ENOENT;
+	/* The DHCP dictionary also contains packet header fields above 255. */
+	if (attr->id < 1 || attr->id >= DHCP_End_Of_Options)
+		return -1;
+	*code = attr->id;
+	value++;
+
+	switch (attr->type) {
+	case ATTR_TYPE_STRING:
+		return parse_string(value, data);
+	case ATTR_TYPE_OCTETS:
+		if (!strncasecmp(value, "0x", 2))
+			return parse_hex(value + 2, data);
+		return parse_string(value, data);
+	case ATTR_TYPE_IPADDR:
+	case ATTR_TYPE_INTEGER:
+		if (!attr->array && strchr(value, ','))
+			return -1;
+		if (attr->type == ATTR_TYPE_IPADDR)
+			return parse_ipaddr(value, data);
+		return parse_integer(value, data, attr->size);
+	default:
+		return -1;
+	}
+#else
+	return -ENOSYS;
+#endif
+}
+
+/* Decode code,type,value or name,value once at configuration load. */
+int dhcpv4_parse_option(const char *str, uint8_t *code, uint8_t data[UINT8_MAX])
+{
+	int len;
+
+	if (!*str)
+		return -1;
+	if (isdigit((unsigned char)*str))
+		len = parse_numeric_option(str, code, data);
+	else
+		len = parse_named_option(str, code, data);
+
+	if (len < 0)
+		return len;
+	if (!len || !configurable_option(*code) || !valid_option_length(*code, len))
 		return -1;
 	if (*code == DHCP_IPV6_ONLY_PREFERRED && len != 4)
 		return -1;
