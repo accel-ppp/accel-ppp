@@ -1019,7 +1019,7 @@ struct dhcpv4_relay *dhcpv4_relay_create(const char *_addr, in_addr_t giaddr, st
 	r->giaddr = giaddr;
 
 	sock = socket(PF_INET, SOCK_DGRAM, IPPROTO_UDP);
-	if (!sock) {
+	if (sock < 0) {
 		log_error("socket: %s\n", strerror(errno));
 		goto out_err_unlock;
 	}

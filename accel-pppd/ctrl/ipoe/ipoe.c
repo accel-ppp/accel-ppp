@@ -3178,6 +3178,8 @@ static void add_interface(const char *ifname, int ifindex, const char *opt, int 
 
 		if (connect(sock, (struct sockaddr*)&addr, sizeof(addr))) {
 			log_error("dhcpv4: relay: %s: connect: %s\n", opt_relay, strerror(errno));
+			if (sock >= 0)
+				close(sock);
 			goto out_err;
 		}
 
@@ -3262,7 +3264,7 @@ static void add_interface(const char *ifname, int ifindex, const char *opt, int 
 	pthread_mutex_unlock(&serv_lock);
 
 	if (vid && !vlan_mon && vlan_mon_check_busy(parent_ifindex, vid))
-		return;
+		goto out_err;
 
 	if (!opt_auto) {
 		if (opt_up)
@@ -3282,7 +3284,7 @@ static void add_interface(const char *ifname, int ifindex, const char *opt, int 
 
 	if (ioctl(sock_fd, SIOCGIFHWADDR, &ifr)) {
 		log_error("ipoe: '%s': ioctl(SIOCGIFHWADDR): %s\n", ifname, strerror(errno));
-		return;
+		goto out_err;
 	}
 
 	memcpy(hwaddr, ifr.ifr_hwaddr.sa_data, ETH_ALEN);
@@ -3385,7 +3387,12 @@ static void add_interface(const char *ifname, int ifindex, const char *opt, int 
 parse_err:
 	log_error("ipoe: failed to parse '%s'\n", opt);
 out_err:
-	_free(str0);
+#ifdef USE_LUA
+	if (opt_lua_username_func)
+		_free(opt_lua_username_func);
+#endif
+	if (str0)
+		_free(str0);
 }
 
 static void load_interface(const char *opt)
@@ -3459,6 +3466,7 @@ static void load_interface_re(const char *opt)
 		PCRE2_UCHAR err_msg[64];
 		pcre2_get_error_message(pcre_err, err_msg, sizeof(err_msg));
 		log_error("ipoe: '%s': %s at %i\r\n", pattern, err_msg, (int)pcre_offset);
+		_free(pattern);
 		return;
 	}
 
@@ -3798,6 +3806,7 @@ static void load_vlan_mon_re(const char *opt, long *mask, int len)
 		PCRE2_UCHAR err_msg[64];
 		pcre2_get_error_message(pcre_err, err_msg, sizeof(err_msg));
 		log_error("ipoe: '%s': %s at %i\r\n", pattern, err_msg, (int)pcre_offset);
+		_free(pattern);
 		return;
 	}
 

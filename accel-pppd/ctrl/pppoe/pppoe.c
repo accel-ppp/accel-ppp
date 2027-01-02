@@ -1455,6 +1455,7 @@ static void pppoe_add_interface_re(const char *opt, void *cli)
 		if (cli)
 			cli_sendv(cli, "pppoe: %s at %i\r\n", err_msg, (int)pcre_offset);
 		log_error("pppoe: %s at %i\r\n", err_msg, (int)pcre_offset);
+		_free(pattern);
 		return;
 	}
 
@@ -1973,6 +1974,7 @@ static void load_vlan_mon_re(const char *opt, long *mask, int len)
 		PCRE2_UCHAR err_msg[64];
 		pcre2_get_error_message(pcre_err, err_msg, sizeof(err_msg));
 		log_error("pppoe: '%s': %s at %i\r\n", pattern, err_msg, (int)pcre_offset);
+		_free(pattern);
 		return;
 	}
 
