@@ -1225,6 +1225,10 @@ static int ppp_read_pty(struct triton_md_handler_t *h)
 					conn->ppp_flags |= PPP_F_TOSS;
 			}
 
+			/* the rest of the packet comes with the next read */
+			if (i == n)
+				break;
+
 			byte = src[i++];
 			src += i;
 			n -= i;
