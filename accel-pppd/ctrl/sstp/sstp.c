@@ -2472,13 +2472,27 @@ error:
 	sstp_disconnect(conn);
 }
 
+static int sstp_connect(struct triton_md_handler_t *h);
+
+static void accept_retry(struct triton_timer_t *t)
+{
+	sstp_connect(&serv.hnd);
+}
+
+/* Added disarmed at startup: a timer needs a file descriptor, so it can't be
+ * created once we have run out of them.
+ */
+static struct triton_timer_t accept_timer = {
+	.expire = accept_retry,
+};
+
 static int sstp_connect(struct triton_md_handler_t *h)
 {
 	struct sstp_conn_t *conn;
 	struct sockaddr_t addr;
 	char addr_buf[ADDRSTR_MAXLEN];
 	in_addr_t ip;
-	int sock, value;
+	int sock, value, err;
 
 	while (1) {
 		addr.len = sizeof(addr.u);
@@ -2486,7 +2500,18 @@ static int sstp_connect(struct triton_md_handler_t *h)
 		if (sock < 0) {
 			if (errno == EAGAIN)
 				return 0;
-			log_error("sstp: accept failed: %s\n", strerror(errno));
+			err = errno;
+			log_error("sstp: accept failed: %s\n", strerror(err));
+			/* Retrying at once can't succeed when out of resources. Once
+			 * the backlog is full there won't be another event either,
+			 * so retry from a timer.
+			 */
+			if (err == EMFILE || err == ENFILE ||
+			    err == ENOBUFS || err == ENOMEM) {
+				accept_timer.expire_tv.tv_sec = 1;
+				triton_timer_mod(&accept_timer, 0);
+				return 0;
+			}
 			continue;
 		}
 
@@ -2632,6 +2657,8 @@ static void sstp_serv_close(struct triton_context_t *ctx)
 {
 	struct sstp_serv_t *serv = container_of(ctx, typeof(*serv), ctx);
 
+	if (accept_timer.tpd)
+		triton_timer_del(&accept_timer);
 	triton_md_unregister_handler(&serv->hnd, 1);
 	triton_context_unregister(ctx);
 
@@ -3204,6 +3231,7 @@ static void sstp_init(void)
 	load_config();
 
 	triton_context_register(&serv.ctx, NULL);
+	triton_timer_add(&serv.ctx, &accept_timer, 0);
 	triton_md_register_handler(&serv.ctx, &serv.hnd);
 	triton_md_enable_handler(&serv.hnd, MD_MODE_READ);
 	triton_context_wakeup(&serv.ctx);

@@ -1163,7 +1163,6 @@ static int cln_write(struct triton_md_handler_t *h)
 
 static void accept_resume(struct triton_timer_t *t)
 {
-	triton_timer_del(t);
 	accept_paused = 0;
 	triton_md_enable_handler(&serv_hnd, MD_MODE_READ);
 }
@@ -1174,9 +1173,8 @@ static void accept_pause(void)
 		return;
 	accept_paused = 1;
 	triton_md_disable_handler(&serv_hnd, MD_MODE_READ);
-	accept_resume_timer.expire = accept_resume;
 	accept_resume_timer.expire_tv.tv_sec = METRICS_ACCEPT_BACKOFF;
-	triton_timer_add(&serv_ctx, &accept_resume_timer, 0);
+	triton_timer_mod(&accept_resume_timer, 0);
 }
 
 static int serv_read(struct triton_md_handler_t *h)
@@ -1323,6 +1321,13 @@ static int start_server(void)
 	}
 
 	triton_context_register(&serv_ctx, NULL);
+	/* Added disarmed: a timer needs a file descriptor, so it can't be
+	 * created once we have run out of them.
+	 */
+	accept_paused = 0;
+	memset(&accept_resume_timer, 0, sizeof(accept_resume_timer));
+	accept_resume_timer.expire = accept_resume;
+	triton_timer_add(&serv_ctx, &accept_resume_timer, 0);
 	triton_context_set_priority(&serv_ctx, 0);
 	triton_md_register_handler(&serv_ctx, &serv_hnd);
 	triton_md_enable_handler(&serv_hnd, MD_MODE_READ);

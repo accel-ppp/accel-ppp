@@ -249,11 +249,25 @@ disconn:
 	return -1;
 }
 
+static int serv_read(struct triton_md_handler_t *h);
+
+static void accept_retry(struct triton_timer_t *t)
+{
+	serv_read(&serv_hnd);
+}
+
+/* Added disarmed at startup: a timer needs a file descriptor, so it can't be
+ * created once we have run out of them.
+ */
+static struct triton_timer_t accept_timer = {
+	.expire = accept_retry,
+};
+
 static int serv_read(struct triton_md_handler_t *h)
 {
 	struct sockaddr_storage addr;
 	socklen_t size;
-	int sock;
+	int sock, err;
 	struct tcp_client_t *conn;
 	char buf[INET6_ADDRSTRLEN];
 
@@ -263,7 +277,18 @@ static int serv_read(struct triton_md_handler_t *h)
 		if (sock < 0) {
 			if (errno == EAGAIN)
 				return 0;
-			log_error("cli: tcp: accept failed: %s\n", strerror(errno));
+			err = errno;
+			log_error("cli: tcp: accept failed: %s\n", strerror(err));
+			/* Retrying at once can't succeed when out of resources. Once
+			 * the backlog is full there won't be another event either,
+			 * so retry from a timer.
+			 */
+			if (err == EMFILE || err == ENFILE ||
+			    err == ENOBUFS || err == ENOMEM) {
+				accept_timer.expire_tv.tv_sec = 1;
+				triton_timer_mod(&accept_timer, 0);
+				return 0;
+			}
 			continue;
 		}
 
@@ -310,6 +335,8 @@ static void serv_close(struct triton_context_t *ctx)
 		disconnect(cln);
 	}
 
+	if (accept_timer.tpd)
+		triton_timer_del(&accept_timer);
 	triton_md_unregister_handler(&serv_hnd, 1);
 	triton_context_unregister(ctx);
 }
@@ -362,6 +389,7 @@ static void start_server(const char *host, int port)
 	}
 
 	triton_context_register(&serv_ctx, NULL);
+	triton_timer_add(&serv_ctx, &accept_timer, 0);
 	triton_context_set_priority(&serv_ctx, 0);
 	triton_md_register_handler(&serv_ctx, &serv_hnd);
 	triton_md_enable_handler(&serv_hnd, MD_MODE_READ);
