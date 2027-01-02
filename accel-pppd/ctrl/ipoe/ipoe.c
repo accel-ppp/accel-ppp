@@ -72,7 +72,7 @@ struct gw_addr {
 	struct list_head entry;
 	in_addr_t addr;
 	int mask;
-	int mask1;
+	uint32_t mask1;
 };
 
 struct disc_item {
@@ -3549,7 +3549,8 @@ static void load_gw_addr(struct conf_sect_t *sect)
 			continue;
 		}
 
-		a->mask1 = (int)(((1u << a->mask) - 1u) << (32 - a->mask));
+		/* mask is 1..32 here, so the shift count is always valid */
+		a->mask1 = UINT32_MAX << (32 - a->mask);
 		list_add_tail(&a->entry, &conf_gw_addr);
 	}
 }
