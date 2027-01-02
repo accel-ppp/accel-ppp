@@ -184,7 +184,7 @@ int __export triton_timer_mod(struct triton_timer_t *ud,int abs_time)
 		.it_value.tv_sec = ud->expire_tv.tv_sec,
 		.it_value.tv_nsec = ud->expire_tv.tv_usec * 1000,
 		.it_interval.tv_sec = ud->period / 1000,
-		.it_interval.tv_nsec = (ud->period % 1000) * 1000,
+		.it_interval.tv_nsec = (ud->period % 1000) * 1000000,
 	};
 
 	if (ud->expire_tv.tv_sec == 0 && ud->expire_tv.tv_usec == 0)
