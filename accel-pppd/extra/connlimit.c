@@ -150,6 +150,10 @@ static void load_config()
 	if (opt) {
 		if (parse_limit(opt, &n, &t))
 			return;
+		if (n <= 0) {
+			log_error("connlimit: invalid limit '%s'\n", opt);
+			return;
+		}
 		conf_limit_timeout = t * 1000 / n;
 	}
 
