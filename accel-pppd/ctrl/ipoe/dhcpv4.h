@@ -33,6 +33,8 @@
 #define DHCPRELEASE  7
 #define DHCPINFORM   8
 
+#define DHCP_IPV6_ONLY_PREFERRED 108
+
 #define ACCEL_PPP_MAGIC 0xfd56b60a
 
 struct dhcpv4_hdr {
@@ -134,6 +136,7 @@ void dhcpv4_packet_free(struct dhcpv4_packet *pack);
 struct dhcpv4_packet *dhcpv4_clone_radius(struct rad_packet_t *);
 
 int dhcpv4_check_options(struct dhcpv4_packet *);
+int dhcpv4_parse_option(const char *str, uint8_t *code, uint8_t data[UINT8_MAX]);
 void dhcpv4_print_options(struct dhcpv4_packet *, void (*)(const char *, ...));
 
 void dhcpv4_print_packet(struct dhcpv4_packet *pack, int relay, void (*print)(const char *fmt, ...));

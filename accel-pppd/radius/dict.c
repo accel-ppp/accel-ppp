@@ -303,6 +303,7 @@ int rad_dict_load(const char *fname)
 	strcpy(path, fname);
 
 	r = dict_load(fname);
+	_free(buf);
 
 out_free_fname1:
 	_free(fname1);

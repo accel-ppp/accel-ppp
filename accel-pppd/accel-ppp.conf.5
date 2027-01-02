@@ -384,6 +384,37 @@ Specifies lease rebind time (option 59) in seconds to be sent to dhcp client.
 .BI "max-lease-time=" n
 Specifies max lease time in seconds, after this time session will be terminated if client won't renew it.
 .TP
+.BI "dhcp-option=" code,type,value
+.TQ
+.BI "dhcp-option=" name,value
+Specifies a default DHCPv4 option for OFFER and ACK replies, including renewals.
+Repeat for different option codes. Existing options from IPoE, RADIUS
+or a DHCP relay take precedence. Changes take effect on reload.
+.br
+For a decimal code, use \fBstring\fR for literal text without a terminating NUL,
+\fBipaddr\fR for one or more comma-separated IPv4 addresses, or \fBhex\fR for
+pairs of hex digits. This form works without RADIUS.
+.br
+With the \fBradius\fR module loaded, use a case-sensitive top-level attribute
+name from the local DHCP dictionary (vendor 54) to infer the code and type.
+The lookup does not contact a RADIUS server. Restart the daemon after
+editing dictionary files.
+Supply \fBbyte\fR, \fBshort\fR and \fBinteger\fR as unsigned decimal numbers
+and \fBipaddr\fR as an IPv4 address. Separate array elements with commas.
+Use literal text for \fBstring\fR and \fBoctets\fR. Prefix an \fBoctets\fR
+value with \fB0x\fR to supply hex digits instead.
+.br
+Either of these lines specifies the same two NTP servers.
+.nf
+dhcp-option=42,ipaddr,192.0.2.10,192.0.2.11
+dhcp-option=DHCP-NTP-Servers,192.0.2.10,192.0.2.11
+.fi
+Payloads must be 1 to 255 bytes. Invalid entries, duplicate codes and protocol
+options (0, 1, 3, 50-55, 57-59, 61, 80, 82 and 255) are logged and ignored.
+Requested options are added first. Defaults that exceed the client message
+size or the current interface MTU are skipped.
+Option 108 is sent only when requested.
+.TP
 .BI "unit-cache=" n
 Specifies number of interfaces to keep in cache. It means that don't destroy interface after corresponding session is destroyed, instead place it to cache and use it later for new sessions repeatedly.
 This should reduce kernel-level interface creation/deletion rate lack.
