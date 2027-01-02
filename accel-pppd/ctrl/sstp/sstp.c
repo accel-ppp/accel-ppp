@@ -3122,7 +3122,7 @@ static void sstp_init(void)
 	struct sockaddr_t *addr = &serv.addr;
 	struct linger linger;
 	struct stat st;
-	int port, value, fd;
+	int port, backlog, value, fd;
 	char *opt;
 
 	opt = conf_get_opt("sstp", "port");
@@ -3130,6 +3130,16 @@ static void sstp_init(void)
 		port = atoi(opt);
 	else
 		port = SSTP_PORT;
+
+	opt = conf_get_opt("sstp", "backlog");
+	backlog = opt ? atoi(opt) : SSTP_BACKLOG;
+	if (backlog <= 0) {
+		log_warn("sstp: invalid backlog '%s', using %d\n", opt, SSTP_BACKLOG);
+		backlog = SSTP_BACKLOG;
+	} else if (backlog > SSTP_BACKLOG_MAX) {
+		log_warn("sstp: backlog '%s' is too large, using %d\n", opt, SSTP_BACKLOG_MAX);
+		backlog = SSTP_BACKLOG_MAX;
+	}
 
 	opt = conf_get_opt("sstp", "bind");
 	if (opt && strncmp(opt, "unix:", sizeof("unix:") - 1) == 0) {
@@ -3189,7 +3199,7 @@ static void sstp_init(void)
 		log_warn("sstp: failed to set socket permissions: %s\n", strerror(errno));
 	}
 
-	if (listen(serv.hnd.fd, 10) < 0) {
+	if (listen(serv.hnd.fd, backlog) < 0) {
 		log_emerg("sstp: failed to listen socket: %s\n", strerror(errno));
 		goto error_unlink;
 	}
