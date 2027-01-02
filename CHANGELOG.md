@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.15.1 - 2027-01-02
+
+Bug fix release. Upgrading is recommended for all users.
+
+### Fixes
+- L2TP: accept call requests only on established tunnels, and reject empty
+  Challenge values.
+- RADIUS: support several IPv6 servers with the same ports, and fix servers
+  defined with `auth-server`/`acct-server`, whose requests were sent to an
+  IPv6 address since 1.13.0. Apply changes of `weight` and `backup` on reload.
+- RADIUS: don't lose queued requests when another one completes or the
+  request limit changes. Report idle expiry as Idle-Timeout in accounting.
+  Ignore sessions without the requested identifiers in DM/CoA matching.
+- PPP: check CHAP and PAP response headers and IPCP/IPv6CP ConfNak sizes.
+  Ignore failed interface statistics reads in LCP echo checks.
+- SSTP: don't damage packets when a read from the pty ends within a packet,
+  which reduced throughput considerably.
+- PPPoE / shaper: fix session and shaper ID bitmaps with more than 32 IDs
+  in use per word.
+- IPoE: fix `gw-ip-address` entries with a /32 mask, DHCPv4 option packing,
+  and Option 82 matching. Fix session list, teardown, header and unload
+  races in the kernel module.
+- CLI, PPTP, SSTP, metrics: retry after a second when a connection can't be
+  accepted for lack of resources, instead of looping and flooding the log.
+- CLI: read interface statistics in the session's network namespace, and
+  fix TCP and Telnet input and history handling.
+- Core: fix the sub-second part of timer periods, races between contexts at
+  teardown, netlink reply bounds, and bounds of per-user log and namespace
+  paths.
+- connlimit: reject a limit of zero.
+- Fix several leaks on configuration errors.
+
+### Build
+- IPoE: build on kernels 6.13 and 6.14, and on stable kernels with the
+  `netns_immutable` rename backported.
+
 ## 1.15.0 - 2026-10-29
 
 ### Deprecations

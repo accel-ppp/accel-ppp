@@ -52,7 +52,8 @@ static struct rad_server_t *__rad_server_get(int type, struct rad_server_t *excl
 		else if (type == RAD_SERV_ACCT && !s->acct_port)
 			continue;
 
-		if (s->addr == addr) {
+		/* addr is 0 if the caller has no preference, and for IPv6 servers */
+		if (addr && s->addr == addr) {
 			if (type == RAD_SERV_AUTH && port == s->auth_port)
 				s1 = s;
 			else if (type == RAD_SERV_ACCT && port == s->acct_port)
@@ -678,13 +679,29 @@ static void update_req_limit(struct rad_server_t *s, int limit)
 	}
 }
 
+static int same_server(const struct rad_server_t *s1, const struct rad_server_t *s2)
+{
+	if (s1->ipv4 != s2->ipv4)
+		return 0;
+
+	if (s1->auth_port != s2->auth_port || s1->acct_port != s2->acct_port)
+		return 0;
+
+	if (s1->ipv4)
+		return s1->addr == s2->addr;
+
+	return !memcmp(&s1->addr6, &s2->addr6, sizeof(s1->addr6));
+}
+
 static void __add_server(struct rad_server_t *s)
 {
 	struct rad_server_t *s1;
 	char *old_secret;
 
 	list_for_each_entry(s1, &serv_list, entry) {
-		if (s1->addr == s->addr && s1->auth_port == s->auth_port && s1->acct_port == s->acct_port) {
+		if (same_server(s1, s)) {
+			s1->weight = s->weight;
+			s1->backup = s->backup;
 			s1->fail_timeout = s->fail_timeout;
 			s1->max_fail = s->max_fail;
 			s1->need_free = 0;
@@ -824,6 +841,7 @@ static void add_server_old(void)
 
 	s = _malloc(sizeof(*s));
 	memset(s, 0, sizeof(*s));
+	s->ipv4 = 1;
 	s->addr = auth_addr;
 	s->secret = auth_secret;
 	s->auth_port = auth_port;
@@ -832,8 +850,9 @@ static void add_server_old(void)
 	s->max_fail = conf_max_fail;
 	s->bind_default = 1;
 
-	if (auth_addr == acct_addr && !strcmp(auth_secret, acct_secret)) {
+	if (acct_secret && auth_addr == acct_addr && !strcmp(auth_secret, acct_secret)) {
 		s->acct_port = acct_port;
+		_free(acct_secret);
 		__add_server(s);
 		return;
 	}
@@ -843,6 +862,7 @@ static void add_server_old(void)
 	if (acct_addr) {
 		s = _malloc(sizeof(*s));
 		memset(s, 0, sizeof(*s));
+		s->ipv4 = 1;
 		s->addr = acct_addr;
 		s->secret = acct_secret;
 		s->acct_port = acct_port;
@@ -914,6 +934,8 @@ static int parse_server1(const char *_opt, struct rad_server_t *s)
 	s->req_limit = conf_req_limit;
 	s->max_fail = conf_max_fail;
 	s->bind_default = 1;
+
+	_free(opt);
 
 	return 0;
 

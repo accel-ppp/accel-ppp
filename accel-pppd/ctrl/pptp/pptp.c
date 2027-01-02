@@ -695,11 +695,23 @@ static void ppp_finished(struct ap_session *ses)
 
 //==================================
 
+static void accept_retry(struct triton_timer_t *t)
+{
+	pptp_connect(&serv.hnd);
+}
+
+/* Added disarmed at startup: a timer needs a file descriptor, so it can't be
+ * created once we have run out of them.
+ */
+static struct triton_timer_t accept_timer = {
+	.expire = accept_retry,
+};
+
 static int pptp_connect(struct triton_md_handler_t *h)
 {
   struct sockaddr_in addr, laddr;
 	socklen_t size;
-	int sock;
+	int sock, err;
 	struct pptp_conn_t *conn;
 
 	while(1) {
@@ -708,7 +720,18 @@ static int pptp_connect(struct triton_md_handler_t *h)
 		if (sock < 0) {
 			if (errno == EAGAIN)
 				return 0;
-			log_error("pptp: accept failed: %s\n", strerror(errno));
+			err = errno;
+			log_error("pptp: accept failed: %s\n", strerror(err));
+			/* Retrying at once can't succeed when out of resources. Once
+			 * the backlog is full there won't be another event either,
+			 * so retry from a timer.
+			 */
+			if (err == EMFILE || err == ENFILE ||
+			    err == ENOBUFS || err == ENOMEM) {
+				accept_timer.expire_tv.tv_sec = 1;
+				triton_timer_mod(&accept_timer, 0);
+				return 0;
+			}
 			continue;
 		}
 
@@ -810,6 +833,8 @@ static int pptp_connect(struct triton_md_handler_t *h)
 static void pptp_serv_close(struct triton_context_t *ctx)
 {
 	struct pptp_serv_t *s=container_of(ctx,typeof(*s),ctx);
+	if (accept_timer.tpd)
+		triton_timer_del(&accept_timer);
 	triton_md_unregister_handler(&s->hnd, 1);
 	triton_context_unregister(ctx);
 }
@@ -954,6 +979,7 @@ static void pptp_init(void)
 	load_config();
 
 	triton_context_register(&serv.ctx, NULL);
+	triton_timer_add(&serv.ctx, &accept_timer, 0);
 	triton_md_register_handler(&serv.ctx, &serv.hnd);
 	triton_md_enable_handler(&serv.hnd, MD_MODE_READ);
 	triton_context_wakeup(&serv.ctx);

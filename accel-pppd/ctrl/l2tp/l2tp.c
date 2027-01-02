@@ -3378,7 +3378,7 @@ static int l2tp_recv_ICRQ(struct l2tp_conn_t *conn,
 	int n = 0;
 	int m = 0;
 
-	if (conn->state != STATE_ESTB && conn->lns_mode) {
+	if (conn->state != STATE_ESTB) {
 		log_tunnel(log_warn, conn, "discarding unexpected ICRQ\n");
 		return 0;
 	}
@@ -3701,7 +3701,8 @@ static int l2tp_session_outcall_reply(struct l2tp_sess_t *sess)
 	return 0;
 
 err_timer:
-	triton_timer_del(&sess->timeout_timer);
+	if (sess->timeout_timer.tpd)
+		triton_timer_del(&sess->timeout_timer);
 err:
 	return -1;
 }
@@ -3718,7 +3719,7 @@ static int l2tp_recv_OCRQ(struct l2tp_conn_t *conn,
 	uint16_t res;
 	uint16_t err;
 
-	if (conn->state != STATE_ESTB && !conn->lns_mode) {
+	if (conn->state != STATE_ESTB) {
 		log_tunnel(log_warn, conn, "discarding unexpected OCRQ\n");
 		return 0;
 	}

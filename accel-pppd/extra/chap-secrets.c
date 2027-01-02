@@ -707,11 +707,13 @@ static void parse_hash_chain(const char *opt)
 		if (!hc->md) {
 			log_error("chap-secrets: digest '%s' is unavailable\n", ptr1);
 			_free(hc);
-			return;
+			break;
 		}
 		list_add_tail(&hc->entry, &hash_chain);
 		ptr1 = ptr2 + 1;
 	}
+
+	_free(str);
 }
 
 static void parse_gw_ip_address(const char *opt)
